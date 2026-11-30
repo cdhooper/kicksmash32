@@ -234,6 +234,7 @@ pin_test_ks_oe(void)
     if (datadiff != 0xffffffff) {
         printf("Floating data pins (%08x):", (uint) ~datadiff);
         print_data_pins(~datadiff);
+        gpio_show(-1, 0xffff);
         errs++;
     }
 

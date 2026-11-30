@@ -117,8 +117,14 @@ ifeq (, $(shell which $(CC) 2>/dev/null ))
 $(error "No $(CC) in PATH: maybe do PATH=$$PATH:/opt/amiga13/bin")
 endif
 
-all: $(ALL_PROGS)
+ICONS        := smashfs.info
+
+all: $(ALL_PROGS) $(ICONS)
 	@:
+
+smashfs.info: gen_smashfs_icon.py
+	@echo Building $@
+	$(QUIET)python3 gen_smashfs_icon.py $@
 
 gdb:
 	m68k-amigaos-gdb $(SMASH_PROG)
@@ -221,7 +227,7 @@ zip:
 	@echo Building $(ZIPFILE)
 	$(QUIET)rm -rf $(ZIPFILE) $(PROGVER)
 	$(QUIET)mkdir $(PROGVER)
-	$(QUIET)cp -p $(ALL_PROGS) $(PROGVER)/
+	$(QUIET)cp -p $(ALL_PROGS) $(ICONS) $(PROGVER)/
 	$(QUIET)zip -rq $(ZIPFILE) $(PROGVER)
 	$(QUIET)rm -rf $(PROGVER)
 
@@ -229,7 +235,7 @@ lha:
 	@echo Building $(LHAFILE)
 	$(QUIET)rm -rf $(LHAFILE) $(PROGVER)
 	$(QUIET)mkdir $(PROGVER)
-	$(QUIET)cp -p $(ALL_PROGS) $(PROGVER)/
+	$(QUIET)cp -p $(ALL_PROGS) $(ICONS) $(PROGVER)/
 	$(QUIET)lha -aq2 $(LHAFILE) $(PROGVER)
 	$(QUIET)rm -rf $(PROGVER)
 
@@ -239,6 +245,7 @@ adf:
 	xdftool $(DISK) write romswitch kicksmash/romswitch
 	xdftool $(DISK) write smash kicksmash/smash
 	xdftool $(DISK) write smashfs kicksmash/smashfs
+	xdftool $(DISK) write smashfs.info kicksmash/smashfs.info
 	xdftool $(DISK) write smashfsrom kicksmash/smashfsrom
 	xdftool $(DISK) write smashfsrom_d kicksmash/smashfsrom_d
 	xdftool $(DISK) write smashftp kicksmash/smashftp

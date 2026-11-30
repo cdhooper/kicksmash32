@@ -462,7 +462,7 @@ gpio_show(int whichport, int pins)
     uint print_all = (whichport < 0) && (pins == 0xffff);
 
     if (print_all) {
-        printf("Socket OE=PA0 LED=PB8 KBRST=PB4\n"
+        printf("Socket OE=PB13 CE=PB14 LED=PB8 KBRST=PB4\n"
                "Socket A0-A15=PC0-PC15 A13-A19=PA1-PA7 D31=PB12\n"
                "Socket D0-D15=PD0-PD15 D16-D31=PE0-PE15\n"
                "USB    V5=PA9 CC1=PA8 CC2=PA10 DM=PA11 DP=PA12\n");

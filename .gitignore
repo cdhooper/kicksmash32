@@ -36,6 +36,7 @@ objs.*/
 4kcr_rev7/
 4kcr_rev8/
 smasher_rev1/
+smasher_rev2/
 a1200_romoe/
 photos
 fw/libopencm3/
@@ -67,3 +68,8 @@ romswitcher/switcher.rom
 romswitcher/switcher
 romswitcher/unused/
 *.rom
+bugs.txt
+todo.txt
+CLAUDE.md
+program_board.sh
+all_serials.ods

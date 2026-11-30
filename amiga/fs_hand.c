@@ -18,6 +18,11 @@
 #include <libraries/dos.h>
 #include <libraries/dosextens.h>
 #include <libraries/filehandler.h>
+#ifndef ROMFS
+#include <workbench/startup.h>
+#include <workbench/workbench.h>
+#include <clib/icon_protos.h>
+#endif
 #include "printf.h"
 #include "smash_cmd.h"
 #include "cpu_control.h"
@@ -273,16 +278,150 @@ handle_messages(void)
 
 void __chkabort(void) { }             // Disable gcc libnix ^C break handling
 
+#ifndef ROMFS
+struct Library *IconBase;
+
+/*
+ * Disable the console window which libnix opens for Input() and Output()
+ * when started from Workbench. libnix versions disagree on whether
+ * __stdiowin is a char array (gcc 13 libnix) or a char pointer (later
+ * libnix), and the gcc 13 libnix default would Open() the pointer bytes
+ * as a file name, then exit when that fails. Four zero bytes mean "no
+ * window" either way. smashfs opens its own window for DEBUG output.
+ */
+ULONG __stdiowin = 0;
+#define WB_CONSOLE "CON:0/20/640/200/smashfs/AUTO/CLOSE/WAIT"
+
+/*
+ * wb_tooltypes
+ * ------------
+ * Reads options from the Tool Types of the icon smashfs was started from
+ * by Workbench. The libnix startup replies the WBStartup message at exit,
+ * and has made the icon's directory the current directory. There is no
+ * Output() (see __stdiowin above), so debug output is off by default.
+ *
+ *   DEBUG          - debug output to a console window (same as -d);
+ *                    CTRL-C typed in that window stops smashfs
+ *   DEBUG=SERIAL   - debug output to serial port (same as -dd)
+ *   TIMELIMIT      - limit runtime to 240 seconds (same as -t)
+ */
+static void
+wb_tooltypes(struct WBStartup *wbmsg, uint8_t *output_flag)
+{
+    struct WBArg *wa = wbmsg->sm_ArgList;
+    struct DiskObject *dobj;
+    BPTR olddir;
+    UBYTE *val;
+
+    if ((wa == NULL) || (wbmsg->sm_NumArgs < 1))
+        return;
+    IconBase = OpenLibrary("icon.library", 33);
+    if (IconBase == NULL)
+        return;
+    olddir = CurrentDir(wa->wa_Lock);
+    dobj = GetDiskObject(wa->wa_Name);
+    CurrentDir(olddir);
+    if (dobj != NULL) {
+        CONST_STRPTR *tt = (CONST_STRPTR *) dobj->do_ToolTypes;
+        if ((val = FindToolType(tt, "DEBUG")) != NULL) {
+            if (MatchToolValue(val, "SERIAL"))
+                *output_flag = 2;
+            else
+                *output_flag = 1;
+        }
+        if (FindToolType(tt, "TIMELIMIT") != NULL)
+            runtime_max = 240;
+        FreeDiskObject(dobj);
+    }
+    CloseLibrary(IconBase);
+    IconBase = NULL;
+}
+#endif
+
+#ifndef ROMFS
+/*
+ * A public message port named "smashfs" marks the running instance. It
+ * receives no messages; it only records the owning task. A smashfs started
+ * from Workbench does not appear in the CLI "status" list, so there is
+ * nothing to "break". Instead, starting smashfs a second time signals the
+ * running instance with CTRL-C, which begins its normal shutdown.
+ */
+#define INSTANCE_PORT_NAME "smashfs"
+static struct MsgPort *instance_port;
+
+/*
+ * instance_claim
+ * --------------
+ * Registers this process as the running smashfs. If another smashfs is
+ * already running, it is sent CTRL-C instead, and 1 is returned.
+ * The search and the add happen within one Forbid(), so two smashfs
+ * started together can not both become the running instance.
+ */
+static int
+instance_claim(void)
+{
+    struct MsgPort *port;
+    struct MsgPort *newport;
+
+    newport = AllocMem(sizeof (*newport), MEMF_PUBLIC | MEMF_CLEAR);
+    if (newport != NULL) {
+        newport->mp_Node.ln_Type = NT_MSGPORT;
+        newport->mp_Node.ln_Name = (char *) INSTANCE_PORT_NAME;
+        newport->mp_Flags        = PA_IGNORE;
+        newport->mp_SigTask      = FindTask(NULL);
+        NewList(&newport->mp_MsgList);
+    }
+
+    Forbid();
+    port = FindPort((CONST_STRPTR) INSTANCE_PORT_NAME);
+    if (port != NULL) {
+        Signal(port->mp_SigTask, SIGBREAKF_CTRL_C);
+    } else if (newport != NULL) {
+        AddPort(newport);
+        instance_port = newport;
+        newport = NULL;
+    }
+    Permit();
+
+    if (newport != NULL)
+        FreeMem(newport, sizeof (*newport));
+    return (port != NULL);
+}
+
+/*
+ * instance_release
+ * ----------------
+ * Removes the public port which marks this process as the running smashfs.
+ */
+static void
+instance_release(void)
+{
+    if (instance_port != NULL) {
+        RemPort(instance_port);
+        FreeMem(instance_port, sizeof (*instance_port));
+        instance_port = NULL;
+    }
+}
+#endif
+
 int
 main(int argc, char *argv[])
 {
     int arg;
     int rc = 0;
     uint8_t output_flag = 0;
+#ifndef ROMFS
+    BPTR wb_con = 0;
+    BPTR wb_oldout = 0;
+#endif
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Warray-bounds="
     SysBase = *(struct ExecBase **)4;
 #pragma GCC diagnostic pop
+#ifndef ROMFS
+    if (argc == 0)
+        flag_output = 0;  // Workbench start: no Output() until DEBUG opens one
+#endif
     DOSBase = (struct DosLibrary *)OpenLibrary(DOSNAME, 0);
     if (DOSBase == NULL) {
         printf("Failed to open %s\n", DOSNAME);
@@ -290,6 +429,18 @@ main(int argc, char *argv[])
     }
     cpu_control_init();
 
+#ifndef ROMFS
+    if (argc == 0) {  // Started from Workbench: argv is the WBStartup message
+        wb_tooltypes((struct WBStartup *) argv, &output_flag);
+        if (output_flag == 1) {
+            wb_con = Open(WB_CONSOLE, MODE_NEWFILE);
+            if (wb_con == 0)
+                output_flag = 0;  // No Output() to write to
+            else
+                wb_oldout = SelectOutput(wb_con);
+        }
+    }
+#endif
     for (arg = 1; arg < argc; arg++) {
         const char *ptr = argv[arg];
         if (*ptr == '-') {
@@ -327,6 +478,18 @@ show_usage:
         }
     }
     flag_output = output_flag;
+#ifndef ROMFS
+    if (instance_claim()) {
+        /*
+         * Shown even without -d, as this is the result the user asked for.
+         * From Workbench, there is only Output() if DEBUG opened a window.
+         */
+        if ((argc != 0) || (wb_con != 0))
+            flag_output = 1;
+        printf("smashfs: told the running smashfs to shut down\n");
+        goto go_exit;
+    }
+#endif
     printf("\n%s\n", version + 7);
 
     grunning = 1;
@@ -388,6 +551,14 @@ go_exit:
     volume_events_close();
     sm_file_exit();
     host_msg_exit();  // I don't know why atexit() doesn't work
+#ifndef ROMFS
+    instance_release();
+    if (wb_con != 0) {
+        flag_output = 0;
+        SelectOutput(wb_oldout);
+        Close(wb_con);  // WAIT: window stays open until the user closes it
+    }
+#endif
     CloseLibrary((struct Library *)DOSBase);
     return (rc);
 }
