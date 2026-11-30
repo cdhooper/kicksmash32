@@ -219,19 +219,36 @@ get_file_size(const char *filename)
 static void execute_swapmode(uint8_t *buf, uint len, uint swapmode);
 
 /*
- * is_rom_header() reports whether the four bytes are a Kickstart ROM
+ * is_rom_header() reports whether the four bytes are a known Amiga ROM
  *                 header in the order required for the swap direction.
- *                 512K ROMs begin with 0x11144ef9 and 256K ROMs begin
- *                 with 0x11114ef9 (as read by the Amiga CPU).
+ *                 512K Kickstart ROMs begin with 0x11144ef9 and 256K
+ *                 ROMs begin with 0x11114ef9 (as read by the Amiga CPU).
+ *                 DiagROM begins with 0x11144447 (or 0x612e4447 for
+ *                 2.x beta).
  */
 static int
 is_rom_header(const uint8_t *buf, uint dir)
 {
+    static const uint32_t hdrs[] = {
+        0x11144ef9,  // 512K Kickstart (2.04+, ROM Switcher)
+        0x11114ef9,  // 256K Kickstart (1.3, Logica-Dialoga, AROS)
+        0x11144447,  // DiagROM 2.x
+        0x612e4447,  // DiagROM 2.x Beta
+    };
+    uint32_t val;
+    uint     pos;
+
     if (dir == SWAP_TO_ROM)
-        return ((buf[0] == 0xf9) && (buf[1] == 0x4e) &&
-                ((buf[2] == 0x14) || (buf[2] == 0x11)) && (buf[3] == 0x11));
-    return ((buf[0] == 0x11) && ((buf[1] == 0x14) || (buf[1] == 0x11)) &&
-            (buf[2] == 0x4e) && (buf[3] == 0xf9));
+        val = ((uint32_t) buf[3] << 24) | (buf[2] << 16) |
+              (buf[1] << 8) | buf[0];
+    else
+        val = ((uint32_t) buf[0] << 24) | (buf[1] << 16) |
+              (buf[2] << 8) | buf[3];
+
+    for (pos = 0; pos < ARRAY_SIZE(hdrs); pos++)
+        if (val == hdrs[pos])
+            return (1);
+    return (0);
 }
 
 static uint

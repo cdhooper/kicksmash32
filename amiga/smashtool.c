@@ -2114,8 +2114,9 @@ execute_swapmode(uint8_t *buf, uint len, uint mode)
  * Determine the swap mode to use from the first four bytes of a ROM
  * image. A Kickstart ROM starts with 11 xx 4e f9 when its bytes are in
  * the order in which the Amiga sees them (xx is 11 for a 256 KB ROM and
- * 14 for a 512 KB ROM). The swap mode returned is the one which will put
- * a recognized image in that order. An image which is not recognized is
+ * 14 for a 512 KB ROM). DiagROM starts with 11 14 44 47 (or 61 2e 44 47
+ * for 2.x beta). The swap mode returned is the one which will put a
+ * recognized image in that order. An image which is not recognized is
  * not swapped.
  *
  * This probe must only be done once for an image, with the start of its
@@ -2125,12 +2126,29 @@ execute_swapmode(uint8_t *buf, uint len, uint mode)
 static uint
 swap_detect(const uint8_t *buf)
 {
-    if ((buf[1] == 0x11) && (buf[2] == 0xf9) && (buf[3] == 0x4e))
-        return (SWAP_1032);  // Odd/even bytes are swapped
-    if ((buf[0] == 0x4e) && (buf[1] == 0xf9) && (buf[2] == 0x11))
-        return (SWAP_2301);  // 16-bit words are swapped
-    if ((buf[0] == 0xf9) && (buf[1] == 0x4e) && (buf[3] == 0x11))
-        return (SWAP_3210);  // Bytes in 32-bit longs are reversed
+    static const uint32_t hdrs[] = {
+        0x11144ef9,  // 512K Kickstart (2.04+, ROM Switcher)
+        0x11114ef9,  // 256K Kickstart (1.3, Logica-Dialoga, AROS)
+        0x11144447,  // DiagROM 2.x
+        0x612e4447,  // DiagROM 2.x Beta
+    };
+    static const uint8_t modes[] = {
+        SWAP_0123, SWAP_1032, SWAP_2301, SWAP_3210
+    };
+    uint8_t  tbuf[4];
+    uint32_t val;
+    uint     mode;
+    uint     pos;
+
+    for (mode = 0; mode < ARRAY_SIZE(modes); mode++) {
+        memcpy(tbuf, buf, sizeof (tbuf));
+        execute_swapmode(tbuf, sizeof (tbuf), modes[mode]);
+        val = ((uint32_t) tbuf[0] << 24) | (tbuf[1] << 16) |
+              (tbuf[2] << 8) | tbuf[3];
+        for (pos = 0; pos < ARRAY_SIZE(hdrs); pos++)
+            if (val == hdrs[pos])
+                return (modes[mode]);
+    }
     return (SWAP_0123);
 }
 
