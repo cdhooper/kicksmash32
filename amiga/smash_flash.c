@@ -639,7 +639,14 @@ static uint
 get_flash_bsize(const chip_blocks_t *cb, uint flash_addr)
 {
     uint flash_bsize = cb->cb_bsize << (10 + smash_cmd_shift);
-    uint flash_bnum  = flash_addr / flash_bsize;
+    uint flash_bnum;
+
+    /*
+     * Kicksmash16 has two flash chips, each 1M words, selected by A20.
+     * Block numbers (and the boot block) are relative to the chip.
+     */
+    flash_addr &= (1 << (20 + smash_cmd_shift)) - 1;
+    flash_bnum = flash_addr / flash_bsize;
     if (flag_debug) {
         printf("Erase at %x bnum=%x: flash_bsize=%x flash_bbnum=%x\n",
                flash_addr, flash_bnum, flash_bsize, cb->cb_bbnum);

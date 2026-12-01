@@ -149,21 +149,46 @@ data_output(uint32_t data)
  * Returns the current value present on the data pins.
  */
 static uint32_t
-data_input(void)
+data_input_raw(void)
 {
-    if (ee_mode == EE_MODE_32_SWAP) {
-        /*
-         * D0-D15  = PE0-PE15
-         * D16-D15 = PD0-PD15
-         */
-        return ((GPIO_IDR(SOCKET_D0_PORT) << 16) | GPIO_IDR(SOCKET_D16_PORT));
-    } else {
-        /*
-         * D0-D15  = PD0-PD15
-         * D16-D15 = PE0-PE15
-         */
-        return (GPIO_IDR(SOCKET_D0_PORT) | (GPIO_IDR(SOCKET_D16_PORT) << 16));
+    /* D0-D15 = PD0-PD15 (socket H1), D16-D31 = PE0-PE15 (socket H2) */
+    return (GPIO_IDR(SOCKET_D0_PORT) | (GPIO_IDR(SOCKET_D16_PORT) << 16));
+}
+
+/*
+ * ee_data_fixup
+ * -------------
+ * Converts a raw data bus value (D0-D15 in the low 16 bits, D16-D31 in the
+ * high 16 bits) according to the current Kicksmash mode:
+ *   EE_MODE_32      - Unchanged
+ *   EE_MODE_32_SWAP - Low and high 16 bits swapped
+ *   EE_MODE_16_LOW  - 16-bit Kicksmash in socket H1: D0-D15 (low 16 bits)
+ *   EE_MODE_16_HIGH - 16-bit Kicksmash in socket H2: D16-D31 (low 16 bits)
+ */
+uint32_t
+ee_data_fixup(uint32_t raw)
+{
+    switch (ee_mode) {
+        case EE_MODE_32_SWAP:
+            return ((raw << 16) | (raw >> 16));
+        case EE_MODE_16_LOW:
+            return (raw & 0xffff);
+        case EE_MODE_16_HIGH:
+            return (raw >> 16);
+        default:
+            return (raw);
     }
+}
+
+/*
+ * ee_mode_is_16bit
+ * ----------------
+ * Returns true if the Kicksmash being tested is in a 16-bit mode.
+ */
+uint
+ee_mode_is_16bit(void)
+{
+    return ((ee_mode == EE_MODE_16_LOW) || (ee_mode == EE_MODE_16_HIGH));
 }
 
 /*
@@ -325,7 +350,7 @@ ee_read_word(uint32_t addr, uint32_t *data)
     oe_output(0);
     oe_output_enable();
     timer_delay_ticks(ticks_per_30_nsec);  // Wait for tOE
-    *data = data_input();
+    *data = data_input_raw();
     oe_output(1);
     oe_output_disable();
     timer_delay_ticks(ticks_per_20_nsec);  // Wait for tDF
@@ -342,15 +367,42 @@ ee_read_word(uint32_t addr, uint32_t *data)
 int
 ee_read(uint32_t addr, void *datap, uint count)
 {
+    uint32_t raw;
+
     if (addr + count > EE_DEVICE_SIZE)
         return (1);
 
-    uint32_t *data = datap;
-
-    while (count-- > 0)
-        ee_read_word(addr++, data++);
+    if (ee_mode_is_16bit()) {
+        /* 16-bit Kicksmash: one 16-bit word per read */
+        uint16_t *data = datap;
+        while (count-- > 0) {
+            ee_read_word(addr++, &raw);
+            *(data++) = ee_data_fixup(raw);
+        }
+    } else {
+        uint32_t *data = datap;
+        while (count-- > 0) {
+            ee_read_word(addr++, &raw);
+            *(data++) = ee_data_fixup(raw);
+        }
+    }
 
     return (0);
+}
+
+/*
+ * ee_read_raw
+ * -----------
+ * Reads a single raw 32-bit data bus value (D0-D31, without any mode
+ * conversion) from the specified address.
+ */
+uint32_t
+ee_read_raw(uint32_t addr)
+{
+    uint32_t raw;
+
+    ee_read_word(addr, &raw);
+    return (raw);
 }
 
 /*
@@ -413,7 +465,7 @@ ee_id_string(uint32_t id)
         if (chip_ids[pos].ci_id == id)
             break;
 
-    if (pos == ARRAY_SIZE(chip_ids)) {
+    if (pos == ARRAY_SIZE(chip_ids) - 1) {  // Not found: match device only
         uint16_t cid = id & 0xffff;
         for (pos = 0; pos < ARRAY_SIZE(chip_ids) - 1; pos++)
             if ((chip_ids[pos].ci_id & 0xffff) == cid)

@@ -240,8 +240,6 @@ config_read(void)
         config.bi.bi_valid = 1;
         if (config.led_level == 0)
             config.led_level = 100;  // Old board
-        if (config.board_rev == 0)
-            config.board_rev = 7;
         if (config.version < 2) {
             /* Structure expanded for this new field */
             memset(config.nv_mem, 0, sizeof (config.nv_mem));

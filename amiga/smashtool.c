@@ -1457,6 +1457,7 @@ flash_read_mode(uint expect_rom_signature)
 static int
 flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
 {
+    uint     is16 = 0;  // Flash is 16-bit
     uint32_t data[32];
     uint     pos;
     int      rc1;
@@ -1518,6 +1519,7 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         } else {
             /* flash is 16-bit */
             flash_mode = 16;
+            is16 = 1;
             device = data[0] & 0xffff;
             cb = get_chip_block_info(device);
             if ((cb->cb_chipid == 0) ||  // Unknown chip
@@ -1535,8 +1537,17 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         else
             smash_cmd_shift = 2;
     }
-    *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
-    *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    if (is16) {
+        /*
+         * 16-bit flash: each 32-bit read holds two consecutive flash
+         * words, so data[0] is the manufacturer (high) and device (low).
+         */
+        *dev1 = data[0];
+        *dev2 = 0;
+    } else {
+        *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
+        *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    }
 
     return (rc1 ? rc1 : rc2);
 }
@@ -1843,7 +1854,14 @@ static uint
 get_flash_bsize(const chip_blocks_t *cb, uint flash_addr)
 {
     uint flash_bsize = cb->cb_bsize << (10 + smash_cmd_shift);
-    uint flash_bnum  = flash_addr / flash_bsize;
+    uint flash_bnum;
+
+    /*
+     * Kicksmash16 has two flash chips, each 1M words, selected by A20.
+     * Block numbers (and the boot block) are relative to the chip.
+     */
+    flash_addr &= (1 << (20 + smash_cmd_shift)) - 1;
+    flash_bnum = flash_addr / flash_bsize;
 
     if (flash_bnum == cb->cb_bbnum) {
         /*

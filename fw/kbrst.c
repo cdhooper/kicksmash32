@@ -19,6 +19,7 @@
 #include "config.h"
 #include "pin_tests.h"
 #include "m29f160xt.h"
+#include "adc.h"
 
 /*
  * Some keyboard adapters (such as the Sum Amiga keyboard adapter) can't
@@ -83,6 +84,11 @@ amiga_is_powered_on(void)
     uint got;
     uint saw_0 = 0;
     uint saw_1 = 0;
+
+    if (board_is_ks16) {
+        /* No SOCKET_D31 on Kicksmash16 (PB12 is FLASH_A20); use V5 sense */
+        return (v5_stable ? 1 : 0);
+    }
 
     gpio_setmode(SOCKET_D31_PORT, SOCKET_D31_PIN,
                  GPIO_SETMODE_INPUT_PULLUPDOWN);

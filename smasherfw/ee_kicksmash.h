@@ -15,6 +15,9 @@
 void     ee_enable(void);
 void     ee_disable(void);
 int      ee_read(uint32_t addr, void *data, uint count);
+uint32_t ee_read_raw(uint32_t addr);
+uint32_t ee_data_fixup(uint32_t raw);
+uint     ee_mode_is_16bit(void);
 int      ee_write(uint32_t addr, void *data, uint count);
 void     ee_id(uint32_t *part1, uint32_t *part2);
 void     ee_init(void);

@@ -28,6 +28,7 @@
 #include "gpio.h"
 #include "usb.h"
 #include "version.h"
+#include "pin_tests.h"
 #include <libopencm3/stm32/dma.h>
 #include <libopencm3/stm32/rcc.h>
 #include <libopencm3/stm32/timer.h>
@@ -161,6 +162,19 @@ ALIGN volatile uint16_t          buffer_txd_hi[ADDR_BUF_COUNT];
 ALIGN uint8_t  msg_atou[0x1000];  // Amiga -> USB buffer
 ALIGN uint8_t  msg_utoa[0x1000];  // USB -> Amiga buffer
 
+/*
+ * snoop_a16_mask
+ * --------------
+ * Returns the mask of PA4-PA7 bits which carry Amiga address lines A16 and
+ * up. On Kicksmash32, these are A16-A19. On Kicksmash16, only PA4-PA5
+ * (A16-A17) are address lines: PA6 is not connected and PA7 is SOCKET_CE.
+ */
+static uint
+snoop_a16_mask(void)
+{
+    return (board_is_ks16 ? 0x0030 : 0x00f0);
+}
+
 #ifdef CAPTURE_GPIOS
 ALIGN uint16_t buffer_a[ADDR_BUF_COUNT];
 ALIGN uint16_t buffer_b[ADDR_BUF_COUNT];
@@ -208,6 +222,7 @@ static void
 gpio_showbuf(uint count)
 {
     uint     pos;
+    uint     a16mask = snoop_a16_mask();
     uint16_t last_a = 0;
     uint16_t last_b = 0;
     uint16_t last_c = 0;
@@ -227,11 +242,11 @@ gpio_showbuf(uint count)
         printf(" %04x %04x %04x %04x", a, b, c, d);
         if (a != last_a) {
             diff = a ^ last_a;
-            if (diff & SOCKET_OE_PIN)
-                printf(" S_OE=%u", !!(a & SOCKET_OE_PIN));
-            if (diff & 0x00f0) {
-                /* A16-A19 */
-                printf(" A=%05x", c | ((a & 0xf0) << (16 - 4)));
+            if (diff & FILTER_OE_PIN)
+                printf(" S_OE=%u", !!(a & FILTER_OE_PIN));
+            if (diff & a16mask) {
+                /* A16-A19 (A16-A17 on Kicksmash16) */
+                printf(" A=%05x", c | ((a & a16mask) << (16 - 4)));
                 printed_a++;
             }
         }
@@ -246,7 +261,7 @@ gpio_showbuf(uint count)
         }
         if (c != last_c) {
             if (!printed_a)
-                printf(" A=%05x", c | ((a & 0xf0) << (16 - 4)));
+                printf(" A=%05x", c | ((a & a16mask) << (16 - 4)));
         }
         if (d != last_d) {
             diff = d ^ last_d;
@@ -424,12 +439,12 @@ utoa_next_msg_len(void)
 /*
  * oe_input
  * --------
- * Return the current value of the SOCKET_OE pin (either 0 or non-zero).
+ * Return the current value of the FILTER_OE pin (either 0 or non-zero).
  */
 static uint
 oe_input(void)
 {
-    return (GPIO_IDR(SOCKET_OE_PORT) & SOCKET_OE_PIN);
+    return (GPIO_IDR(FILTER_OE_PORT) & FILTER_OE_PIN);
 }
 
 /*
@@ -472,13 +487,14 @@ flash_oe_input(void)
 /*
  * address_input
  * -------------
- * Returns the current value present on the address pins.
+ * Returns the current value present on the address pins. The caller
+ * provides the A16 and up mask from snoop_a16_mask().
  */
 static uint32_t
-address_input(void)
+address_input(uint a16mask)
 {
     uint32_t addr = GPIO_IDR(SOCKET_A0_PORT);
-    addr |= ((GPIO_IDR(SOCKET_A16_PORT) & 0x00f0) << (16 - 4));
+    addr |= ((GPIO_IDR(SOCKET_A16_PORT) & a16mask) << (16 - 4));
     return (addr);
 }
 
@@ -993,7 +1009,7 @@ encap_add_crc:
     }
 
     if (flags & KS_REPLY_WE)
-        oewe_output(1);  // Allow SOCKET_OE to drive WE
+        oewe_output(1);  // Allow FILTER_OE to drive WE
 
     if ((ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_32_SWAP)) {
         TIM2_EGR = TIM_EGR_CC1G;         // Generate first DMA trigger
@@ -1019,7 +1035,7 @@ encap_add_crc:
             for (count = 0; dma_last == dma_left; count++) {
                 if (count > 100000) {
                     if (flags & KS_REPLY_WE)
-                        oewe_output(0);  // Disconnect SOCKET_OE from WE
+                        oewe_output(0);  // Disconnect FILTER_OE from WE
                     data_output_disable();
                     oe_output_disable();
 
@@ -1042,7 +1058,7 @@ encap_add_crc:
 
 oe_reply_end:
     if (flags & KS_REPLY_WE)
-        oewe_output(0);    // Disconnect SOCKET_OE from WE
+        oewe_output(0);    // Disconnect FILTER_OE from WE
 
     data_output_disable(); // Stop driving data lines
     oe_output_disable();   // Stop doing override of FLASH_OE
@@ -1101,18 +1117,20 @@ execute_cmd(uint16_t cmd, uint16_t cmd_len)
             /* A 24-character serial fills si_serial[] with no NIL */
             strncpy(reply.si_serial, (const char *)usb_serial_str,
                     sizeof (reply.si_serial));
-            reply.si_rev      = SWAP16(0x0002);     // Protocol version 0.2
-            reply.si_features = SWAP16(0x0007);     // Features
-            reply.si_usbid    = SWAP32(0x12091610); // Matches USB ID
-            reply.si_mode     = ee_mode;
-            reply.si_cpu      = is_gd32;
-            reply.si_usbdev   = usb_current_address();
-            reply.si_cpufreq  = clock_get_hclk() / 1000000;
-            reply.si_cpufreq  = SWAP16(reply.si_cpufreq);
-            reply.si_busfreq  = clock_get_apb2() / 1000000;
-            reply.si_busfreq  = SWAP16(reply.si_busfreq);
-            reply.si_state    = SWAP32(board_state);
-            reply.si_size     = SWAP32((uintptr_t) &_fw_size);
+            reply.si_rev       = SWAP16(0x0002);     // Protocol version 0.2
+            reply.si_features  = SWAP16(0x0007);     // Features
+            reply.si_usbid     = SWAP32(0x12091610); // Matches USB ID
+            reply.si_mode      = ee_mode;
+            reply.si_cpu       = is_gd32;
+            reply.si_usbdev    = usb_current_address();
+            reply.si_cpufreq   = clock_get_hclk() / 1000000;
+            reply.si_cpufreq   = SWAP16(reply.si_cpufreq);
+            reply.si_busfreq   = clock_get_apb2() / 1000000;
+            reply.si_busfreq   = SWAP16(reply.si_busfreq);
+            reply.si_state     = SWAP32(board_state);
+            reply.si_size      = SWAP32((uintptr_t) &_fw_size);
+            reply.si_board     = board_is_ks16 ? KS_BOARD_KS16 : KS_BOARD_KS32;
+            reply.si_board_rev = config.board_rev;
             strcpy(reply.si_name, config.name);
             memset(reply.si_unused, 0, sizeof (reply.si_unused));
             ks_reply(0, KS_STATUS_OK, sizeof (reply), &reply, 0, NULL);
@@ -2359,14 +2377,15 @@ address_log_replay(uint max)
     printf("\n");
 
     uint is_32bit = (ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_32_SWAP);
+    uint a16mask = snoop_a16_mask();
     while (cons != prod) {
         uint amigaaddr;
         addr = buffer_rxa_lo[cons];
         data = buffer_rxd[cons];
         if (capture_mode == CAPTURE_ADDR) {
-            addr |= ((data & 0xf0) << (16 - 4));
+            addr |= ((data & a16mask) << (16 - 4));
             amigaaddr = is_32bit ? (addr << 2) : (addr << 1);
-            if (addr & BIT(16))
+            if (is_32bit && (addr & BIT(16)))
                 amigaaddr |= 0x00e00000;
             else
                 amigaaddr |= 0x00f80000;
@@ -2414,6 +2433,7 @@ bus_snoop(uint mode)
     uint     no_data = 0;
     uint32_t cap_addr[32];
     uint32_t cap_data[32];
+    uint     a16mask = snoop_a16_mask();
 
     if (mode != CAPTURE_SW)
         printf("Press any key to exit\n");
@@ -2447,7 +2467,7 @@ bus_snoop(uint mode)
                     uint addr = buffer_rxa_lo[cons];
                     uint data = buffer_rxd[cons];
                     if (mode == CAPTURE_ADDR) {
-                        addr |= ((data & 0xf0) << (16 - 4));
+                        addr |= ((data & a16mask) << (16 - 4));
                         printf(" %05x", addr);
                     } else {
                         printf(" %04x[%04x]", addr, data);
@@ -2484,7 +2504,7 @@ snoop_abort:
                 }
                 last_oe = 0;
             }
-            cap_addr[oprod] = address_input();  // Capture address
+            cap_addr[oprod] = address_input(a16mask);  // Capture address
             cap_data[oprod] = data_input();     // Capture data
         } else {
             /* Capture data on rising edge of OE */
@@ -2621,18 +2641,20 @@ execute_usb_cmd(uint16_t cmd, uint16_t cmd_len, uint8_t *rawbuf)
             /* A 24-character serial fills si_serial[] with no NIL */
             strncpy(reply.si_serial, (const char *)usb_serial_str,
                     sizeof (reply.si_serial));
-            reply.si_rev      = SWAP16(0x0002);     // Protocol version 0.2
-            reply.si_features = SWAP16(0x0007);     // Features
-            reply.si_usbid    = SWAP32(0x12091610); // Matches USB ID
-            reply.si_mode     = ee_mode;
-            reply.si_cpu      = is_gd32;
-            reply.si_usbdev   = usb_current_address();
-            reply.si_cpufreq  = clock_get_hclk() / 1000000;
-            reply.si_cpufreq  = SWAP16(reply.si_cpufreq);
-            reply.si_busfreq  = clock_get_apb2() / 1000000;
-            reply.si_busfreq  = SWAP16(reply.si_busfreq);
-            reply.si_state    = SWAP32(board_state);
-            reply.si_size     = SWAP32((uintptr_t) &_fw_size);
+            reply.si_rev       = SWAP16(0x0002);     // Protocol version 0.2
+            reply.si_features  = SWAP16(0x0007);     // Features
+            reply.si_usbid     = SWAP32(0x12091610); // Matches USB ID
+            reply.si_mode      = ee_mode;
+            reply.si_cpu       = is_gd32;
+            reply.si_usbdev    = usb_current_address();
+            reply.si_cpufreq   = clock_get_hclk() / 1000000;
+            reply.si_cpufreq   = SWAP16(reply.si_cpufreq);
+            reply.si_busfreq   = clock_get_apb2() / 1000000;
+            reply.si_busfreq   = SWAP16(reply.si_busfreq);
+            reply.si_state     = SWAP32(board_state);
+            reply.si_size      = SWAP32((uintptr_t) &_fw_size);
+            reply.si_board     = board_is_ks16 ? KS_BOARD_KS16 : KS_BOARD_KS32;
+            reply.si_board_rev = config.board_rev;
             strcpy(reply.si_name, config.name);
             memset(reply.si_unused, 0, sizeof (reply.si_unused));
             usb_msg_reply(0, KS_STATUS_OK, sizeof (reply), &reply, 0, NULL);
@@ -3076,7 +3098,7 @@ void
 msg_init(void)
 {
     /*
-     * Configure DMA on SOCKET_OE going low
+     * Configure DMA on FILTER_OE going low
      *
      * ---------------- STM32F1 Table 78 lists DMA1 channels ----------------
      * CH1      CH2       CH3       CH4       CH5        CH6       CH7

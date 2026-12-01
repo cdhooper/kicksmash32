@@ -78,6 +78,70 @@ rom_wait_normal(uint32_t romval)
 }
 
 /*
+ * Reply word reader state. In 32-bit mode, each bus read returns two
+ * 16-bit words (high word first). In 16-bit mode, each bus read returns
+ * one 16-bit word.
+ */
+typedef struct {
+    uint32_t val32;    // Last 32-bit value read
+    uint     have_lo;  // Low 16 bits of val32 not yet consumed
+} reply_word_t;
+
+/*
+ * sm_detect_mode
+ * --------------
+ * Detect the Kicksmash data bus mode from a raw bus value (D0-D15 low,
+ * D16-D31 high) which should hold the first reply magic word (0x0204).
+ * 32-bit Kicksmash replies with 0x0204 and 0x1017 together; a 16-bit
+ * Kicksmash drives only the data lines of the tester socket it occupies.
+ */
+static void
+sm_detect_mode(uint32_t raw)
+{
+    uint16_t hi = raw >> 16;
+    uint16_t lo = (uint16_t) raw;
+
+    if ((hi == 0x0204) && (lo == 0x1017))
+        ee_mode = EE_MODE_32;
+    else if ((hi == 0x1017) && (lo == 0x0204))
+        ee_mode = EE_MODE_32_SWAP;
+    else if (hi == 0x0204)
+        ee_mode = EE_MODE_16_HIGH;  // 16-bit Kicksmash in socket H2
+    else if (lo == 0x0204)
+        ee_mode = EE_MODE_16_LOW;   // 16-bit Kicksmash in socket H1
+}
+
+/*
+ * reply_word
+ * ----------
+ * Returns the next 16-bit reply word from Kicksmash. If detect is set and
+ * the Kicksmash mode is automatic, the bus mode is detected from the value.
+ */
+static uint16_t
+reply_word(reply_word_t *rw, uint32_t addr, uint detect)
+{
+    uint32_t raw;
+
+    if (rw->have_lo) {
+        rw->have_lo = 0;
+        return ((uint16_t) rw->val32);
+    }
+    raw = ee_read_raw(addr);
+    if (flag_debug > 2)
+        printf(">%08lx", raw);
+    if (detect && (config.ee_mode == EE_MODE_AUTO))
+        sm_detect_mode(raw);
+
+    raw = ee_data_fixup(raw);
+    if (ee_mode_is_16bit())
+        return ((uint16_t) raw);
+
+    rw->val32 = raw;
+    rw->have_lo = 1;
+    return (raw >> 16);
+}
+
+/*
  * send_cmd_core
  * -------------
  * Sends a message to KickSmash. This is done by generating a "magic"
@@ -110,8 +174,8 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
     uint      replystatus = 0;
     uint16_t *argbuf = arg;
     uint16_t  val;
-    uint32_t  val32 = 0;
     uint      replyround;
+    reply_word_t rw = { 0, 0 };
     uint16_t  sm_magic[] = { 0x0204, 0x1017, 0x0119, 0x0117 };  // on stack
     //        Decimal        516     4119    281     279
     uint32_t  data;
@@ -166,23 +230,8 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
      */
 #define WAIT_FOR_MAGIC_LOOPS 128
     for (word = 0; word < WAIT_FOR_MAGIC_LOOPS; word++) {
-        // XXX: This code might need to change for 16-bit Amigas
-        if (word & 1) {
-            val = (uint16_t) val32;
-        } else {
-            (void) ee_read(0x555, &val32, 1);
-            if (flag_debug > 2)
-                printf(">%08lx", val32);
-            if ((val32 == 0x10170204) && (magic == 0) &&
-                (config.ee_mode == EE_MODE_AUTO)) {
-                if ((ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_AUTO))
-                    ee_mode = EE_MODE_32_SWAP;
-                else
-                    ee_mode = EE_MODE_32;
-                val32 = (val32 >> 16) | (val32 << 16);
-            }
-            val = val32 >> 16;
-        }
+        /* Detect 32-bit / 16-bit mode while looking for first magic word */
+        val = reply_word(&rw, 0x555, magic == 0);
         if ((flag_debug > 1) && (replybuf != NULL) && (word < (replymax / 2))) {
             replybuf[word] = val;  // Just for debug on failure (-d flag)
         }
@@ -206,7 +255,6 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
 #ifdef SM_MSG_DEBUG
             printf(" crcS=%08lx\n", crc);
 #endif
-            word++;
             break;
         }
         magic++;
@@ -246,20 +294,13 @@ printf("replyround=%x %d replylen=%x %d replymax=%x %d\n", replyround, replyroun
         goto scc_cleanup;
     }
 
-    /* Response is valid so far; read data */
-    if (replybuf == NULL) {
-        pos = 0;
-    } else {
-        uint replymin = (replymax < replylen) ? replymax : replylen;
-        for (pos = 0; pos < replymin; pos += 2, word++) {
-            if (word & 1) {
-                val = (uint16_t) val32;
-            } else {
-                (void) ee_read(0, &val32, 1);
-                if (flag_debug > 2)
-                    printf("|%08lx", val32);
-                val = val32 >> 16;
-            }
+    /*
+     * Response is valid so far; read data. Data is padded to a 32-bit
+     * boundary in both 16-bit and 32-bit modes, followed by the CRC.
+     */
+    for (pos = 0; pos < replyround; pos += 2) {
+        val = reply_word(&rw, 0, 0);
+        if ((replybuf != NULL) && (pos < replylen)) {
             val = SWAP16(val);
 #ifdef SM_MSG_DEBUG
             printf(" %04x", val);
@@ -267,16 +308,12 @@ printf("replyround=%x %d replylen=%x %d replymax=%x %d\n", replyround, replyroun
             *(replybuf++) = val;
         }
     }
-    if (pos < replylen) {
-        /* Discard data that doesn't fit */
-        for (; pos < replylen; pos += 4)
-            (void) ee_read(0, &val32, 1);
-    }
 
-    /* Read CRC */
-    (void) ee_read(0, &replycrc, 1);
+    /* Read CRC (high and low words) */
+    replycrc = reply_word(&rw, 0, 0) << 16;
+    replycrc |= reply_word(&rw, 0, 0);
     if (flag_debug > 2)
-        printf("/%08lx/", val32);
+        printf("/%08lx/", replycrc);
 
 #ifdef SM_MSG_DEBUG
     printf(" %04lx %04lx\n", replycrc >> 16, replycrc & 0xffff);

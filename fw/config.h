@@ -18,6 +18,7 @@
 #define CF_POWER_OFF_OLD    0x00000002  // Old Amiga power off scheme
 #define CF_OE_GATE          0x00000004  // Has output enable OR gate
 #define CF_NO_RAPID_RESET   0x00000008  // Disable rapid reset -> long reset
+#define CF_IS_KS16          0x00000010  // Board is Kicksmash16 variant
 
 typedef struct {
     uint32_t    magic;      // Structure magic
@@ -49,6 +50,7 @@ extern config_t config;
 #define BOARD_STATE_NO_FLASH0   0x00000100  // Flash0 bad/missing
 #define BOARD_STATE_NO_FLASH1   0x00000200  // Flash1 bad/missing
 #define BOARD_STATE_BAD_FLASH   0x00000400  // Flash ID test failed
+#define BOARD_STATE_NO_A20      0x00000800  // A20 not connected (Kicksmash16)
 extern uint32_t board_state;
 
 void config_updated(void);

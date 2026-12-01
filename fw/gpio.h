@@ -26,10 +26,8 @@
 #define USB_VBUS_PORT       GPIOA
 #define USB_VBUS_PIN            GPIO9
 
-#define SOCKET_OE_PORT      GPIOA
-#define SOCKET_OE_PIN           GPIO0       // OE# Output Enable (Amiga)
-#define FILTRED_OE_PORT     GPIOA
-#define FILTRED_OE_PIN          GPIO0       // OE# Output Enable after filtering
+#define FILTER_OE_PORT      GPIOA
+#define FILTER_OE_PIN           GPIO0       // OE# Output Enable (after filter)
 
 #define FLASH_RP_PORT       GPIOB
 #define FLASH_RP_PIN            GPIO1       // RP# Reset / Program
@@ -62,8 +60,27 @@
 #define SOCKET_A13_PORT     GPIOA   // PA1-PA3
 #define SOCKET_A16_PORT     GPIOA   // PA4-PA7
 #define SOCKET_A16_PIN      GPIO4   // PA4
+#define SOCKET_A18_PORT     GPIOA
 #define SOCKET_A18_PIN      GPIO6   // PA6
+#define SOCKET_A19_PORT     GPIOA
 #define SOCKET_A19_PIN      GPIO7   // PA7
+
+/* Kicksmash16: PE8 and PE14 are tied together through a 2.2k resistor */
+#define KS16_DETECT_PORT    GPIOE
+#define KS16_DETECT1_PIN    GPIO8   // PE8 (FLASH_D24 on Kicksmash32)
+#define KS16_DETECT2_PIN    GPIO14  // PE14 (FLASH_D30 on Kicksmash32)
+
+/* Kicksmash16: Flash A20 selects bank (A18-A20) and flash chip (U2/U3) */
+#define FLASH_A20_PORT      GPIOB
+#define FLASH_A20_PIN       GPIO12  // PB12 (SOCKET_D31 on Kicksmash32)
+
+/* Kicksmash16: Socket CE# is an input to the OE gate (U11) */
+#define KS16_SOCKET_CE_PORT GPIOA
+#define KS16_SOCKET_CE_PIN  GPIO7   // PA7 (SOCKET_A19 on Kicksmash32)
+
+/* SOCKET_OE# from the Amiga, before the OE gate if present */
+#define SOCKET_OE_PORT      GPIOB
+#define SOCKET_OE_PIN       GPIO15  // PB15 OE# Output Enable (from Amiga)
 
 /* Caution: SOCKET_D31 was FLASH_CE */
 #define SOCKET_D31_PORT     GPIOB

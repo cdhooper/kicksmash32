@@ -80,7 +80,7 @@ main(void)
     led_init();
     uart_init();
 
-    printf("\r\nKicksmash 32 %s\n", version_str);
+    printf("\r\nKicksmash %s\n", version_str);
 
     identify_cpu();
     show_reset_reason();

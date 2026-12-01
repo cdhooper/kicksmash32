@@ -35,7 +35,7 @@
 
 #undef  DEBUG_SIGNALS
 
-#define EE_DEVICE_SIZE          (1 << 20)   // 1M words (16-bit words)
+#define EE_CHIP_SIZE            (1 << 20)   // 1M words per flash chip (set)
 #define MX_ERASE_SECTOR_SIZE    (32 << 10)  // 32K-word blocks
 
 #define MX_STATUS_FAIL_PROGRAM  0x10  // Status code - failed to program
@@ -68,6 +68,32 @@ static uint32_t ticks_per_35_nsec;
 static uint64_t ee_last_access = 0;
 static bool     ee_enabled = false;
 static bool     ee_write_bug = true;
+static uint32_t ee_status_addr = 0;  // Chip base address for status polling
+
+/*
+ * ee_device_size
+ * --------------
+ * Returns the size of the flash address space in words. Kicksmash32 has
+ * one 1M word chip set (two 16-bit chips side by side). Kicksmash16 has
+ * two 1M word 16-bit chips, selected by A20.
+ */
+static uint32_t
+ee_device_size(void)
+{
+    return (board_is_ks16 ? (EE_CHIP_SIZE * 2) : EE_CHIP_SIZE);
+}
+
+/*
+ * ee_chip_base
+ * ------------
+ * Returns the base word address of the flash chip which holds addr.
+ * Command unlock cycles and status reads must be directed to that chip.
+ */
+static uint32_t
+ee_chip_base(uint32_t addr)
+{
+    return (addr & ~(EE_CHIP_SIZE - 1));
+}
 
 /*
  * address_output
@@ -78,8 +104,16 @@ static void
 address_output(uint32_t addr)
 {
     GPIO_ODR(SOCKET_A0_PORT)   = addr & 0xffff;           // Set A0-A12
-    GPIO_BSRR(SOCKET_A13_PORT) = 0x00fe0000 |             // Clear A13-A19
-                                 ((addr >> 12) & 0x00fe); // Set A13-A19
+    if (board_is_ks16) {
+        /* A13-A17=PA1-PA5 A18-A20=PB10-PB12 */
+        GPIO_BSRR(SOCKET_A13_PORT) = 0x003e0000 |             // Clear A13-A17
+                                     ((addr >> 12) & 0x003e); // Set A13-A17
+        GPIO_BSRR(FLASH_A18_PORT)  = 0x1c000000 |             // Clear A18-A20
+                                     ((addr >> 8) & 0x1c00);  // Set A18-A20
+    } else {
+        GPIO_BSRR(SOCKET_A13_PORT) = 0x00fe0000 |             // Clear A13-A19
+                                     ((addr >> 12) & 0x00fe); // Set A13-A19
+    }
 }
 
 #if 0
@@ -100,7 +134,9 @@ address_input(void)
 /*
  * ee_address_override
  * -------------------
- * Override the Flash A17, A18 and A19 address
+ * Override the Flash bank select address lines: A17, A18, and A19 on
+ * Kicksmash32, or A18, A19, and A20 on Kicksmash16. Below, A17-A19 refer
+ * to the bank select bits on either board.
  *
  * override = 0  Record new override (if suspended, it is applied at restore)
  * override = 1  Temporarily disable override
@@ -123,10 +159,16 @@ ee_address_override(uint8_t bits, uint override)
     uint           bit;
     static uint8_t old  = 0xff;
     static uint8_t last = 0xff;  // first override call should set I/O state
-    static const uint32_t ports[] =
+    static const uint32_t ports32[] =
                           { FLASH_A17_PORT, FLASH_A18_PORT, FLASH_A19_PORT };
-    static const uint32_t pins[]  =
+    static const uint16_t pins32[]  =
                           { FLASH_A17_PIN,  FLASH_A18_PIN,  FLASH_A19_PIN };
+    static const uint32_t ports16[] =
+                          { FLASH_A18_PORT, FLASH_A19_PORT, FLASH_A20_PORT };
+    static const uint16_t pins16[]  =
+                          { FLASH_A18_PIN,  FLASH_A19_PIN,  FLASH_A20_PIN };
+    const uint32_t *ports = board_is_ks16 ? ports16 : ports32;
+    const uint16_t *pins  = board_is_ks16 ? pins16  : pins32;
 
     switch (override) {
         default:
@@ -180,14 +222,14 @@ ee_address_override(uint8_t bits, uint override)
 #undef ADDR_OVERRIDE_DEBUG
 #ifdef ADDR_OVERRIDE_DEBUG
             if ((override == 0) && (bits != last))
-                printf(" A%u=%u", 17 + bit, !shift);
+                printf(" A%u=%u", 17 + board_is_ks16 + bit, !shift);
 #endif
         } else {
             /* Disable drive */
             gpio_setmode(port, pin, GPIO_SETMODE_INPUT);
 #ifdef ADDR_OVERRIDE_DEBUG
             if ((override == 0) && (bits != last))
-                printf(" !A%u", 17 + bit);
+                printf(" !A%u", 17 + board_is_ks16 + bit);
 #endif
         }
     }
@@ -211,7 +253,18 @@ address_output_enable(void)
     /* A0-A12=PC0-PC12 A13-A19=PA1-PA7 */
     GPIO_CRL(SOCKET_A0_PORT)  = 0x33333333;  // Output Push-Pull
     GPIO_CRH(SOCKET_A0_PORT)  = 0x00033333;  // Not PC13-PC15 (weak drive)
-    GPIO_CRL(SOCKET_A13_PORT) = 0x33333338;  // PA0=SOCKET_OE = Input PU
+    if (board_is_ks16) {
+        /*
+         * A13-A17=PA1-PA5. PA6 is not connected and PA7 is SOCKET_CE,
+         * so leave those as input. Flash A18-A20 are only on PB10-PB12.
+         */
+        GPIO_CRL(SOCKET_A13_PORT) = 0x44333338;  // PA0=FILTER_OE = Input PU
+        gpio_setmode(FLASH_A18_PORT,
+                     FLASH_A18_PIN | FLASH_A19_PIN | FLASH_A20_PIN,
+                     GPIO_SETMODE_OUTPUT_PPULL_50);
+    } else {
+        GPIO_CRL(SOCKET_A13_PORT) = 0x33333338;  // PA0=FILTER_OE = Input PU
+    }
 }
 
 /*
@@ -226,13 +279,13 @@ address_output_disable(void)
     if (board_is_standalone) {
         GPIO_CRL(SOCKET_A0_PORT)   = 0x88888888;  // Input Pull-Up / Pull-Down
         GPIO_CRH(SOCKET_A0_PORT)   = 0x44488888;  // Not PC13-PC15
-        GPIO_CRL(SOCKET_A13_PORT)  = 0x88888888;  // PA0=SOCKET_OE = Input PU
+        GPIO_CRL(SOCKET_A13_PORT)  = 0x88888888;  // PA0=FILTER_OE = Input PU
         GPIO_ODR(SOCKET_A0_PORT)   = 0x0000;      // Pull down A0-A12
         GPIO_BSRR(SOCKET_A13_PORT) = 0x003e0000;  // Pull down A13-A17
     } else {
         GPIO_CRL(SOCKET_A0_PORT)   = 0x44444444;  // Input
         GPIO_CRH(SOCKET_A0_PORT)   = 0x44444444;
-        GPIO_CRL(SOCKET_A13_PORT)  = 0x44444448;  // PA0=SOCKET_OE = Input PU
+        GPIO_CRL(SOCKET_A13_PORT)  = 0x44444448;  // PA0=FILTER_OE = Input PU
     }
     ee_address_override(0, 3);  // Restore previous A19-A18-A17 override
 }
@@ -368,9 +421,12 @@ oe_output_disable(void)
 void
 ee_set_mode(uint new_mode)
 {
-    if ((new_mode != EE_MODE_16_LOW) && (new_mode != EE_MODE_32_SWAP))
+    if (board_is_ks16)
+        new_mode = EE_MODE_16_LOW;  // Kicksmash16 flash is only 16-bit
+    else if ((new_mode != EE_MODE_16_LOW) && (new_mode != EE_MODE_32_SWAP))
         new_mode = EE_MODE_32;  // Unsupported modes fall back to 32-bit
     ee_mode = new_mode;
+    persist.sp_ee_mode = new_mode;  // Updater replies in the same mode
     if (ee_mode == EE_MODE_16_LOW) {
         ee_cmd_mask = 0x0000ffff;  // 16-bit low
         ee_addr_shift = 1;
@@ -484,7 +540,7 @@ ee_read_word(uint32_t addr, uint32_t *data)
 int
 ee_read(uint32_t addr, void *datap, uint count)
 {
-    if (addr + count > EE_DEVICE_SIZE)
+    if (addr + count > ee_device_size())
         return (1);
 
     if ((ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_32_SWAP)) {
@@ -614,13 +670,15 @@ ee_cmd(uint32_t addr, uint32_t cmd)
         case 0x30:  // Erase Resume
             ee_write_word(addr, cmd);
             break;
-        default:
+        default: {
+            uint32_t base = ee_chip_base(addr);
             disable_irq();
-            ee_write_word(0x00555, 0x00aa00aa);
-            ee_write_word(0x002aa, 0x00550055);
+            ee_write_word(base | 0x00555, 0x00aa00aa);
+            ee_write_word(base | 0x002aa, 0x00550055);
             ee_write_word(addr, cmd);
             enable_irq();
             break;
+        }
     }
 
     timer_delay_usec(2);   // Wait for command to complete
@@ -635,7 +693,10 @@ ee_cmd(uint32_t addr, uint32_t cmd)
 void
 ee_status_clear(void)
 {
-    ee_cmd(0x00000, 0x00f000f0);
+    uint32_t base;
+
+    for (base = 0; base < ee_device_size(); base += EE_CHIP_SIZE)
+        ee_cmd(base, 0x00f000f0);
     ee_read_mode();
 }
 
@@ -664,7 +725,7 @@ ee_wait_for_done_status(uint32_t timeout_usec, int verbose, int mode)
     while ((usecs < timeout_usec) || (iters++ < 4)) {
         now = timer_tick_get();
         usecs = timer_tick_to_usec(now - start);
-        ee_read_word(0x000000000, &status);
+        ee_read_word(ee_status_addr, &status);
         status &= ee_cmd_mask;
 
         cstatus = status;
@@ -753,10 +814,13 @@ ee_wait_for_done_status(uint32_t timeout_usec, int verbose, int mode)
 static int
 ee_program_word(uint32_t addr, uint32_t word)
 {
+    uint32_t base = ee_chip_base(addr);
+
+    ee_status_addr = base;
     disable_irq();
-    ee_write_word(0x00555, 0x00aa00aa);
-    ee_write_word(0x002aa, 0x00550055);
-    ee_write_word(0x00555, 0x00a000a0);
+    ee_write_word(base | 0x00555, 0x00aa00aa);
+    ee_write_word(base | 0x002aa, 0x00550055);
+    ee_write_word(base | 0x00555, 0x00a000a0);
     ee_write_word(addr, word);
     if (ee_write_bug && (((addr & 0xff) == 0x55) || ((addr & 0xff) == 0x56)))
         ee_read_mode();  // Prevent bug where data gets interpreted as command
@@ -786,7 +850,7 @@ ee_write(uint32_t addr, void *datap, uint count)
     else
         wordsize = 2;
 
-    if (addr + count > EE_DEVICE_SIZE)
+    if (addr + count > ee_device_size())
         return (1);
 
     while (count > 0) {
@@ -850,8 +914,11 @@ try_again:
 void
 ee_read_mode(void)
 {
+    uint32_t base;
+
     timer_delay_usec(1);  // Wait for WE to rise
-    ee_cmd(0x00555, 0x00f000f0);
+    for (base = 0; base < ee_device_size(); base += EE_CHIP_SIZE)
+        ee_cmd(base | 0x00555, 0x00f000f0);
 }
 
 typedef struct {
@@ -1010,25 +1077,34 @@ ee_erase(uint mode, uint32_t addr, uint32_t len, int verbose)
 
     ee_status_clear();
     while (len > 0) {
-        if (addr >= EE_DEVICE_SIZE) {
+        uint32_t base;
+
+        if (addr >= ee_device_size()) {
             /* Exceeded the address range of the EEPROM */
             rc = 1;
             break;
         }
 
+        /* Unlock and status are directed to the chip which holds addr */
+        base = ee_chip_base(addr);
+        ee_status_addr = base;
+
         disable_irq();
-        ee_write_word(0x00555, 0x00aa00aa);
-        ee_write_word(0x002aa, 0x00550055);
-        ee_write_word(0x00555, 0x00800080);
-        ee_write_word(0x00555, 0x00aa00aa);
-        ee_write_word(0x002aa, 0x00550055);
+        ee_write_word(base | 0x00555, 0x00aa00aa);
+        ee_write_word(base | 0x002aa, 0x00550055);
+        ee_write_word(base | 0x00555, 0x00800080);
+        ee_write_word(base | 0x00555, 0x00aa00aa);
+        ee_write_word(base | 0x002aa, 0x00550055);
 
         if (mode == MX_ERASE_MODE_CHIP) {
-            ee_write_word(0x00555, 0x00100010);
+            ee_write_word(base | 0x00555, 0x00100010);
             usb_mask_interrupts();
             enable_irq();
             timeout = 32000000;  // 32 seconds
-            len = 0;
+
+            /* Kicksmash16: erase the next chip after this one completes */
+            addr = base + EE_CHIP_SIZE;
+            len  = (addr < ee_device_size()) ? 1 : 0;
         } else {
             /* Block erase (supports multiple blocks) */
 //          int bcount = 0;
@@ -1036,24 +1112,27 @@ ee_erase(uint mode, uint32_t addr, uint32_t len, int verbose)
             enable_irq();
             while (len > 0) {
                 uint32_t bsize = cb->cb_bsize << 10;
-                uint     bnum  = addr / bsize;
+                uint32_t coff  = addr - base;  // Offset within chip
+                uint     bnum  = coff / bsize;
                 uint32_t send;  // End address of the sector holding addr
                 uint32_t sleft; // Words from addr to the end of the sector
 
-                if (addr >= EE_DEVICE_SIZE) {
+                if ((addr >= ee_device_size()) ||
+                    (ee_chip_base(addr) != base)) {
                     /*
                      * Don't wrap to the start of the device. The outer
-                     * loop will report the failure.
+                     * loop will report the failure, or will unlock the
+                     * next chip (Kicksmash16) after this erase completes.
                      */
                     break;
                 }
                 send = (addr & ~(bsize - 1)) + bsize;
                 if (bnum == cb->cb_bbnum) {
                     /* Boot block has variable block size */
-                    uint soff = addr - bnum * bsize;
+                    uint soff = coff - bnum * bsize;
                     uint snum = soff / (cb->cb_ssize << 10);
                     uint smap = cb->cb_map;
-                    uint32_t sstart = bnum * bsize +
+                    uint32_t sstart = base + bnum * bsize +
                                       snum * (cb->cb_ssize << 10);
 #ifdef ERASE_DEBUG
                     printf("bblock soff=%x snum=%x s_map=%x\n", soff, snum, smap);
@@ -1137,6 +1216,8 @@ ee_erase(uint mode, uint32_t addr, uint32_t len, int verbose)
  *              Note that if there are two EEPROM devices, then the
  *              Upper 16 bits of the high and low values will contain
  *              the manufacturer and device code of the second part.
+ *              On Kicksmash16, part2 is read from the second flash chip
+ *              (the upper EE_CHIP_SIZE words of the address space).
  */
 void
 ee_id(uint32_t *part1, uint32_t *part2)
@@ -1149,13 +1230,16 @@ ee_id(uint32_t *part1, uint32_t *part2)
     ee_read_word(0x00001, &high);
     ee_read_mode();
 
-    switch (ee_mode) {
-        case EE_MODE_32:
-        case EE_MODE_32_SWAP:
-        case EE_MODE_16_LOW:
-            *part1 = (low << 16) | ((uint16_t) high);
-            *part2 = (low & 0xffff0000) | (high >> 16);
-            break;
+    *part1 = (low << 16) | ((uint16_t) high);
+    *part2 = (low & 0xffff0000) | (high >> 16);
+
+    if (board_is_ks16) {
+        /* Kicksmash16: the second flash chip is above the first */
+        ee_cmd(EE_CHIP_SIZE | 0x00555, 0x00900090);
+        ee_read_word(EE_CHIP_SIZE | 0x00000, &low);
+        ee_read_word(EE_CHIP_SIZE | 0x00001, &high);
+        ee_read_mode();
+        *part2 = (low << 16) | ((uint16_t) high);
     }
 }
 
@@ -1209,71 +1293,50 @@ ee_poll(void)
 }
 
 /*
- * ee_test() checks that all pins of flash parts are connected and that
- *           the flash parts can be identified.
+ * ee_test_chip() checks pins of the flash part(s) which start at the
+ *                specified flash word address.
+ *
+ * In 32-bit mode, part1 and part2 are the interleaved low and high 16-bit
+ * parts. In 16-bit mode, only part1 is tested and part2 is ignored.
+ * On Kicksmash16, this is called once for each flash chip, with base
+ * set to the start of that chip and name set to the chip's name.
  */
-int
-ee_test(void)
+static int
+ee_test_chip(uint32_t base, uint32_t part1, uint32_t part2,
+             const chip_blocks_t *cb, const char *name)
 {
     uint32_t addr;
     uint     block;
-    const chip_blocks_t *cb1;
-    const chip_blocks_t *cb2;
-    const char *id1;
-    const char *id2;
     uint32_t check_mask;
-    uint32_t part1;
-    uint32_t part2;
     uint32_t val;
+    uint32_t valmask;
     uint64_t zerodata;
-    uint pos;
-    uint check_base;
-    uint wcount;
-    int rc = 0;
+    uint     pos;
+    uint     check_base;
+    uint     wcount;
+    int      rc = 0;
 
-    /* Verify flash parts can be identified */
-    ee_enable();
-    ee_id(&part1, &part2);
-    cb1 = get_chip_block_info(part1);
-    cb2 = get_chip_block_info(part2);
-
-    id1 = ee_id_string(part1);
-
-    switch (ee_mode) {
-        case EE_MODE_16_LOW:
-            if ((strcmp(id1, "Unknown") == 0) ||
-                (cb1->cb_chipid == 0)) {
-                printf("FAIL: ");
-                rc = 1;
-            }
-            printf("Prom %08lx %s\n", part1, id1);
-            break;
-        case EE_MODE_32:
-        case EE_MODE_32_SWAP:
-            id2 = ee_id_string(part2);
-            if ((strcmp(id1, "Unknown") == 0) ||
-                (strcmp(id2, "Unknown") == 0) ||
-                (cb1->cb_chipid == 0) ||
-                (cb2->cb_chipid == 0)) {
-                printf("FAIL: ");
-                rc = 1;
-            }
-            printf("Prom %08lx %08lx %s %s\n", part1, part2, id1, id2);
-            break;
+    if ((ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_32_SWAP)) {
+        valmask = 0xffffffff;
+        wcount  = sizeof (zerodata) / sizeof (uint32_t);
+    } else {
+        /* Upper data pins are not connected to flash in 16-bit mode */
+        valmask = 0x0000ffff;
+        wcount  = sizeof (zerodata) / sizeof (uint16_t);
+        part2   = 0;
     }
-    if (rc != 0)
-        return (rc);
 
     /*
      * Read Autoselect address 0x3 while pulling high all data pins.
      * The value should always be 0x0000000 unless a flash part is not
      * populated or pins are not making contact.
      */
-    ee_cmd(0x00555, 0x00900090);
+    ee_cmd(base | 0x00555, 0x00900090);
     data_output_disable();    // set pull-up or pull-down
     data_output(0xffffffff);  // pull high
-    ee_read_word(0x3, &val);
+    ee_read_word(base | 0x3, &val);
     ee_read_mode();
+    val &= valmask;
 
     /* ST M29W160Ex parts have a non-zero value at word 3 */
     if ((part1 == 0x002022c4) || (part1 == 0x00202249))  //  M29W160Ex
@@ -1281,10 +1344,10 @@ ee_test(void)
     if ((part2 == 0x002022c4) || (part2 == 0x00202249))  //  M29W160Ex
         val &= ~0x00010000;
 
-    // XXX: Might need to accommodate 16-bit ee_mode here
     if (val != 0x00000000) {
-        printf("Flash data %08lx should be 00000000.\n"
-               "Bits floating or stuck:", val);
+        printf("%s%sFlash data %0*lx should be %0*x.\n"
+               "Bits floating or stuck:", name, (*name != '\0') ? " " : "",
+               (valmask >> 16) ? 8 : 4, val, (valmask >> 16) ? 8 : 4, 0);
         for (pos = 0; pos < 32; pos++)
             if (val & BIT(pos)) {
                 uint npos;
@@ -1302,31 +1365,33 @@ ee_test(void)
     }
 
     /* Verify that no blocks are locked */
-    ee_cmd(0x00555, 0x00900090);
-    for (block = 0, addr = 0; addr < EE_DEVICE_SIZE; ) {
-        uint bsize = cb1->cb_bsize << 10;
+    ee_cmd(base | 0x00555, 0x00900090);
+    for (block = 0, addr = 0; addr < EE_CHIP_SIZE; ) {
+        uint bsize = cb->cb_bsize << 10;
         uint bnum  = addr / bsize;
 
-        if (bnum == cb1->cb_bbnum) {
+        if (bnum == cb->cb_bbnum) {
             /* Boot block has variable block size */
             uint soff = addr - bnum * bsize;
 
-            uint snum = soff / (cb1->cb_ssize << 10);
-            uint smap = cb1->cb_map;
+            uint snum = soff / (cb->cb_ssize << 10);
+            uint smap = cb->cb_map;
             bsize = 0;
             do {
-                bsize += (cb1->cb_ssize << 10);
+                bsize += (cb->cb_ssize << 10);
                 snum++;
                 if (smap & BIT(snum))
                     break; // At next block
             } while (snum < 8);
         }
-        ee_read_word(addr + 2, &val);
+        ee_read_word(base + addr + 2, &val);
+        val &= valmask;
         if ((val == 0x00000001) ||
             (val == 0x00010000) ||
             (val == 0x00010001)) {
             if (rc++ == 0)
-                printf("Flash blocks locked: ");
+                printf("%s%sFlash blocks locked: ",
+                       name, (*name != '\0') ? " " : "");
             printf(" 0x%x:", block);
             if (val == 0x00000001)
                 printf("01");
@@ -1336,9 +1401,9 @@ ee_test(void)
                 printf("11");
             rc++;
         } else if (val != 0x0000) {
-            printf("Invalid flash block lock status addr=%06lx block=%x "
-                   "status=%08lx\n",
-                   addr, block, val);
+            printf("%s%sInvalid flash block lock status addr=%06lx block=%x "
+                   "status=%08lx\n", name, (*name != '\0') ? " " : "",
+                   base + addr, block, val);
             ee_read_mode();
             return (1);
         }
@@ -1450,28 +1515,83 @@ ee_test(void)
         /* M29F160FT and M29W160EB */
         check_mask = 0x000000ff;
     }
-    /* ee_read() count is in flash words, not bytes */
-    if ((ee_mode == EE_MODE_32) || (ee_mode == EE_MODE_32_SWAP))
-        wcount = sizeof (zerodata) / sizeof (uint32_t);
-    else
-        wcount = sizeof (zerodata) / sizeof (uint16_t);
 
-    ee_cmd(0x55, 0x98);
-    ee_read(check_base, &zerodata, wcount);
+    /* ee_read() count is in flash words, not bytes */
+    ee_cmd(base | 0x55, 0x98);
+    ee_read(base + check_base, &zerodata, wcount);
     check_mask &= ~check_base;
     for (pos = 0; pos < 24; pos++) {
         uint64_t data;
         if ((check_mask & BIT(pos)) == 0)
             continue;  // Not checking this bit
-        ee_read(check_base + BIT(pos), &data, wcount);
+        ee_read(base + check_base + BIT(pos), &data, wcount);
         if (data == zerodata) {
-            printf("FAIL: CFI wrap at A%d (%016llx)\n", pos, data);
+            printf("FAIL: %s%sCFI wrap at A%d (%016llx)\n",
+                   name, (*name != '\0') ? " " : "", pos, data);
             rc++;
         }
     }
 
     ee_read_mode();
     return (rc);
+}
+
+/*
+ * ee_test() checks that all pins of flash parts are connected and that
+ *           the flash parts can be identified.
+ *
+ * Kicksmash16 has two 16-bit flash chips at different addresses (selected
+ * by A20), so each is identified and tested separately.
+ */
+int
+ee_test(void)
+{
+    const chip_blocks_t *cb1;
+    const chip_blocks_t *cb2;
+    const char *id1;
+    const char *id2;
+    uint32_t part1;
+    uint32_t part2;
+    int rc = 0;
+
+    /* Verify flash parts can be identified */
+    ee_enable();
+    ee_id(&part1, &part2);
+    cb1 = get_chip_block_info(part1);
+    cb2 = get_chip_block_info(part2);
+    id1 = ee_id_string(part1);
+    id2 = ee_id_string(part2);
+
+    if ((ee_mode == EE_MODE_16_LOW) && !board_is_ks16) {
+        if ((strcmp(id1, "Unknown") == 0) ||
+            (cb1->cb_chipid == 0)) {
+            printf("FAIL: ");
+            rc = 1;
+        }
+        printf("Prom %08lx %s\n", part1, id1);
+    } else {
+        /* 32-bit mode or Kicksmash16 (two parts) */
+        if ((strcmp(id1, "Unknown") == 0) ||
+            (strcmp(id2, "Unknown") == 0) ||
+            (cb1->cb_chipid == 0) ||
+            (cb2->cb_chipid == 0)) {
+            printf("FAIL: ");
+            rc = 1;
+        }
+        printf("Prom %08lx %08lx %s %s\n", part1, part2, id1, id2);
+    }
+    if (board_is_ks16) {
+        /* Test each chip which could be identified */
+        if ((strcmp(id1, "Unknown") != 0) && (cb1->cb_chipid != 0))
+            rc += ee_test_chip(0, part1, 0, cb1, "Flash0");
+        if ((strcmp(id2, "Unknown") != 0) && (cb2->cb_chipid != 0))
+            rc += ee_test_chip(EE_CHIP_SIZE, part2, 0, cb2, "Flash1");
+        return (rc);
+    }
+    if (rc != 0)
+        return (rc);
+
+    return (ee_test_chip(0, part1, part2, cb1, ""));
 }
 
 void

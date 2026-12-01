@@ -359,8 +359,14 @@ typedef struct {
     uint16_t si_busfreq;                 // Bus frequency
     uint32_t si_state;                   // Board state
     uint32_t si_size;                    // Firmware total size in bytes
-    uint8_t  si_unused[12];              // Unused space
+    uint8_t  si_board;                   // Board type (KS_BOARD_*)
+    uint8_t  si_board_rev;               // Board revision (0=unknown)
+    uint8_t  si_unused[10];              // Unused space
 } smash_id_t;
+
+/* smash_id_t si_board values (older firmware reports 0) */
+#define KS_BOARD_KS32   0  // Kicksmash32
+#define KS_BOARD_KS16   1  // Kicksmash16
 
 #define SID_FEATURE_CAN_FW_UPDATE 0x0004  // Can do firmware update
 #define SID_FEATURE_FW_UPDATE     0x0008  // Running firmware updater

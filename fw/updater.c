@@ -756,10 +756,17 @@ static void
 address_override(uint8_t bits)
 {
     uint           bit;
-    static const uint32_t ports[] =
+    static const uint32_t ports32[] =
                           { FLASH_A17_PORT, FLASH_A18_PORT, FLASH_A19_PORT };
-    static const uint32_t pins[]  =
+    static const uint16_t pins32[]  =
                           { FLASH_A17_PIN,  FLASH_A18_PIN,  FLASH_A19_PIN };
+    static const uint32_t ports16[] =
+                          { FLASH_A18_PORT, FLASH_A19_PORT, FLASH_A20_PORT };
+    static const uint16_t pins16[]  =
+                          { FLASH_A18_PIN,  FLASH_A19_PIN,  FLASH_A20_PIN };
+    /* Kicksmash16 bank select is A18-A20; A17 is driven by the Amiga */
+    const uint32_t *ports = persist.sp_is_ks16 ? ports16 : ports32;
+    const uint16_t *pins  = persist.sp_is_ks16 ? pins16  : pins32;
 
     for (bit = 0; bit < 3; bit++) {
         uint32_t port  = ports[bit];

@@ -18,6 +18,8 @@
 #include "timer.h"
 #include "utils.h"
 #include "m29f160xt.h"
+#include "pin_tests.h"
+#include "config.h"
 #include <string.h>
 
 #ifdef STM32F4
@@ -299,100 +301,144 @@ static const char * const gpio_mode_long[] = {
 #endif
 
 typedef struct {
-    char    name[11];
+    char    name[12];
+    char    board_type;
+    char    board_rev_min;
+    char    board_rev_max;
     uint8_t port : 4;
     uint8_t pin  : 4;
 } gpio_names_t;
+
+#define BOARD_TYPE_ALL  0
+#define BOARD_TYPE_KS32 1
+#define BOARD_TYPE_KS16 2
 
 #define GPIO_A 0
 #define GPIO_B 1
 #define GPIO_C 2
 #define GPIO_D 3
 #define GPIO_E 4
+
+/*
+ * GPIO names, by board type and board revision (inclusive range).
+ * Kicksmash32 Rev 6 and earlier: PA0 was SOCKET_OE (no OE gate),
+ * PB15 was FLASH_RB, and PB1 was FLASH_RP.
+ */
 static const gpio_names_t gpio_names[] = {
-    { "SOCKET_OE",  GPIO_A, 0 },
-    { "SOCKET_D31", GPIO_B, 12 },
-    { "LED",        GPIO_B, 8 },
-    { "KBRST",      GPIO_B, 4 },
-    { "BOOT0",      GPIO_B, 5 },
-    { "A0",         GPIO_C, 0 },
-    { "A1",         GPIO_C, 1 },
-    { "A2",         GPIO_C, 2 },
-    { "A3",         GPIO_C, 3 },
-    { "A4",         GPIO_C, 4 },
-    { "A5",         GPIO_C, 5 },
-    { "A6",         GPIO_C, 6 },
-    { "A7",         GPIO_C, 7 },
-    { "A8",         GPIO_C, 8 },
-    { "A9",         GPIO_C, 9 },
-    { "A10",        GPIO_C, 10 },
-    { "A11",        GPIO_C, 11 },
-    { "A12",        GPIO_C, 12 },
-    { "A13",        GPIO_C, 13 },
-    { "A14",        GPIO_C, 14 },
-    { "A15",        GPIO_C, 15 },
-    { "A13B",       GPIO_A, 1 },
-    { "A14B",       GPIO_A, 2 },
-    { "A15B",       GPIO_A, 3 },
-    { "A16",        GPIO_A, 4 },
-    { "FLASH_A17",  GPIO_A, 5 },
-    { "SOCKET_A17", GPIO_A, 5 },
-    { "A17",        GPIO_A, 5 },
-    { "SOCKET_A18", GPIO_A, 6 },
-    { "SOCKET_A19", GPIO_A, 7 },
-    { "D0",         GPIO_D, 0 },
-    { "D1",         GPIO_D, 1 },
-    { "D2",         GPIO_D, 2 },
-    { "D3",         GPIO_D, 3 },
-    { "D4",         GPIO_D, 4 },
-    { "D5",         GPIO_D, 5 },
-    { "D6",         GPIO_D, 6 },
-    { "D7",         GPIO_D, 7 },
-    { "D8",         GPIO_D, 8 },
-    { "D9",         GPIO_D, 9 },
-    { "D10",        GPIO_D, 10 },
-    { "D11",        GPIO_D, 11 },
-    { "D12",        GPIO_D, 12 },
-    { "D13",        GPIO_D, 13 },
-    { "D14",        GPIO_D, 14 },
-    { "D15",        GPIO_D, 15 },
-    { "D16",        GPIO_E, 0 },
-    { "D17",        GPIO_E, 1 },
-    { "D18",        GPIO_E, 2 },
-    { "D19",        GPIO_E, 3 },
-    { "D20",        GPIO_E, 4 },
-    { "D21",        GPIO_E, 5 },
-    { "D22",        GPIO_E, 6 },
-    { "D23",        GPIO_E, 7 },
-    { "D24",        GPIO_E, 8 },
-    { "D25",        GPIO_E, 9 },
-    { "D26",        GPIO_E, 10 },
-    { "D27",        GPIO_E, 11 },
-    { "D28",        GPIO_E, 12 },
-    { "D29",        GPIO_E, 13 },
-    { "D30",        GPIO_E, 14 },
-    { "D31",        GPIO_E, 15 },
-    { "FLASH_A18",  GPIO_B, 10 },
-    { "A18",        GPIO_B, 10 },
-    { "FLASH_A19",  GPIO_B, 11 },
-    { "A19",        GPIO_B, 11 },
-    { "OEWE",       GPIO_B, 9 },
-    { "FLASH_OEWE", GPIO_B, 9 },
-    { "FLASH_OE",   GPIO_B, 13 },
-    { "OE",         GPIO_B, 13 },
-    { "FLASH_WE",   GPIO_B, 14 },
-    { "WE",         GPIO_B, 14 },
-    { "RP",         GPIO_B, 1 },
-    { "RB",         GPIO_B, 15 },
-    { "SENSE_V5",   GPIO_B, 0 },
-    { "USB_CC1",    GPIO_A, 8 },
-    { "USB_V5",     GPIO_A, 9 },
-    { "USB_CC2",    GPIO_A, 10 },
-    { "USB_DM",     GPIO_A, 11 },
-    { "USB_DP",     GPIO_A, 12 },
-    { "CONS_TX",    GPIO_B, 6 },
-    { "CONS_RX",    GPIO_B, 7 },
+    { "FILTER_OE",   BOARD_TYPE_KS32,  7, 99, GPIO_A, 0 },  // After OE gate
+    { "FILTER_OE",   BOARD_TYPE_KS16,  0, 99, GPIO_A, 0 },
+    { "SOCKET_OE",   BOARD_TYPE_KS32,  0,  6, GPIO_A, 0 },  // Direct from Amiga
+    { "SOCKET_D31",  BOARD_TYPE_KS32,  0, 99, GPIO_B, 12 },
+    { "FLASH_A20",   BOARD_TYPE_KS16,  0, 99, GPIO_B, 12 }, // Bank, chip select
+    { "A20",         BOARD_TYPE_KS16,  0, 99, GPIO_B, 12 },
+    { "LED",         BOARD_TYPE_ALL,   0, 99, GPIO_B, 8 },
+    { "KBRST",       BOARD_TYPE_ALL,   0, 99, GPIO_B, 4 },
+    { "BOOT0",       BOARD_TYPE_ALL,   0, 99, GPIO_B, 5 },
+    { "A0",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 0 },
+    { "A1",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 1 },
+    { "A2",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 2 },
+    { "A3",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 3 },
+    { "A4",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 4 },
+    { "A5",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 5 },
+    { "A6",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 6 },
+    { "A7",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 7 },
+    { "A8",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 8 },
+    { "A9",          BOARD_TYPE_ALL,   0, 99, GPIO_C, 9 },
+    { "A10",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 10 },
+    { "A11",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 11 },
+    { "A12",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 12 },
+    { "A13",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 13 },
+    { "A14",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 14 },
+    { "A15",         BOARD_TYPE_ALL,   0, 99, GPIO_C, 15 },
+    { "A13B",        BOARD_TYPE_ALL,   0, 99, GPIO_A, 1 },
+    { "A14B",        BOARD_TYPE_ALL,   0, 99, GPIO_A, 2 },
+    { "A15B",        BOARD_TYPE_ALL,   0, 99, GPIO_A, 3 },
+    { "A16",         BOARD_TYPE_ALL,   0, 99, GPIO_A, 4 },
+    { "FLASH_A17",   BOARD_TYPE_KS32,  0, 99, GPIO_A, 5 },
+    { "SOCKET_A17",  BOARD_TYPE_ALL,   0, 99, GPIO_A, 5 },
+    { "A17",         BOARD_TYPE_ALL,   0, 99, GPIO_A, 5 },
+    { "SOCKET_A18",  BOARD_TYPE_KS32,  0, 99, GPIO_A, 6 },
+    { "SOCKET_A19",  BOARD_TYPE_KS32,  0, 99, GPIO_A, 7 },
+    { "SOCKET_CE",   BOARD_TYPE_KS16,  0, 99, GPIO_A, 7 },  // Input to OE gate
+    { "CE",          BOARD_TYPE_KS16,  0, 99, GPIO_A, 7 },
+    { "D0",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 0 },
+    { "D1",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 1 },
+    { "D2",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 2 },
+    { "D3",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 3 },
+    { "D4",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 4 },
+    { "D5",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 5 },
+    { "D6",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 6 },
+    { "D7",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 7 },
+    { "D8",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 8 },
+    { "D9",          BOARD_TYPE_ALL,   0, 99, GPIO_D, 9 },
+    { "D10",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 10 },
+    { "D11",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 11 },
+    { "D12",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 12 },
+    { "D13",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 13 },
+    { "D14",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 14 },
+    { "D15",         BOARD_TYPE_ALL,   0, 99, GPIO_D, 15 },
+    { "D16",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 0 },
+    { "D17",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 1 },
+    { "D18",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 2 },
+    { "D19",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 3 },
+    { "D20",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 4 },
+    { "D21",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 5 },
+    { "D22",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 6 },
+    { "D23",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 7 },
+    { "D24",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 8 },
+    { "D25",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 9 },
+    { "D26",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 10 },
+    { "D27",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 11 },
+    { "D28",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 12 },
+    { "D29",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 13 },
+    { "D30",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 14 },
+    { "D31",         BOARD_TYPE_KS32,  0, 99, GPIO_E, 15 },
+    { "KS16_DET1",   BOARD_TYPE_KS16,  0, 99, GPIO_E, 8 },  // 2.2k to KS16_DET2
+    { "KS16_DET2",   BOARD_TYPE_KS16,  0, 99, GPIO_E, 14 },
+    { "FLASH_A18",   BOARD_TYPE_ALL,   0, 99, GPIO_B, 10 },
+    { "A18",         BOARD_TYPE_ALL,   0, 99, GPIO_B, 10 },
+    { "FLASH_A19",   BOARD_TYPE_ALL,   0, 99, GPIO_B, 11 },
+    { "A19",         BOARD_TYPE_ALL,   0, 99, GPIO_B, 11 },
+    { "OEWE",        BOARD_TYPE_ALL,   0, 99, GPIO_B, 9 },
+    { "FLASH_OEWE",  BOARD_TYPE_ALL,   0, 99, GPIO_B, 9 },
+    { "FLASH_OE",    BOARD_TYPE_ALL,   0, 99, GPIO_B, 13 },
+    { "OE",          BOARD_TYPE_ALL,   0, 99, GPIO_B, 13 },
+    { "FLASH_WE",    BOARD_TYPE_ALL,   0, 99, GPIO_B, 14 },
+    { "WE",          BOARD_TYPE_ALL,   0, 99, GPIO_B, 14 },
+    { "FLASH_RP",    BOARD_TYPE_KS32,  0,  6, GPIO_B, 1 },
+    { "RP",          BOARD_TYPE_KS32,  0,  6, GPIO_B, 1 },
+    { "SOCKET_OE",   BOARD_TYPE_KS32,  7, 99, GPIO_B, 15 }, // Before OE gate
+    { "SOCKET_OE",   BOARD_TYPE_KS16,  0, 99, GPIO_B, 15 },
+    { "FLASH_RB",    BOARD_TYPE_KS32,  0,  6, GPIO_B, 15 },
+    { "RB",          BOARD_TYPE_KS32,  0,  6, GPIO_B, 15 },
+    { "SENSE_V5",    BOARD_TYPE_ALL,   0, 99, GPIO_B, 0 },
+    { "USB_CC1",     BOARD_TYPE_ALL,   0, 99, GPIO_A, 8 },
+    { "USB_V5",      BOARD_TYPE_ALL,   0, 99, GPIO_A, 9 },
+    { "USB_CC2",     BOARD_TYPE_ALL,   0, 99, GPIO_A, 10 },
+    { "USB_DM",      BOARD_TYPE_ALL,   0, 99, GPIO_A, 11 },
+    { "USB_DP",      BOARD_TYPE_ALL,   0, 99, GPIO_A, 12 },
+    { "CONS_TX",     BOARD_TYPE_ALL,   0, 99, GPIO_B, 6 },
+    { "CONS_RX",     BOARD_TYPE_ALL,   0, 99, GPIO_B, 7 },
 };
+
+/*
+ * gpio_name_applies
+ * -----------------
+ * Returns true if the specified GPIO name table entry applies to the
+ * running board type and revision.
+ */
+static uint
+gpio_name_applies(const gpio_names_t *gn)
+{
+    uint type = board_is_ks16 ? BOARD_TYPE_KS16 : BOARD_TYPE_KS32;
+
+    if ((gn->board_type != BOARD_TYPE_ALL) && (gn->board_type != type))
+        return (0);
+    if ((config.board_rev < gn->board_rev_min) ||
+        (config.board_rev > gn->board_rev_max))
+        return (0);
+    return (1);
+}
 
 /*
  * gpio_name_match
@@ -420,7 +466,8 @@ gpio_name_match(const char **namep, uint16_t pins[NUM_GPIO_BANKS])
     if (strncmp(name, "?", len) == 0) {
         printf("GPIO names\n ");
         for (cur = 0; cur < ARRAY_SIZE(gpio_names); cur++)
-            printf(" %s", gpio_names[cur].name);
+            if (gpio_name_applies(&gpio_names[cur]))
+                printf(" %s", gpio_names[cur].name);
         printf("\n");
         return (1);
     }
@@ -430,6 +477,8 @@ gpio_name_match(const char **namep, uint16_t pins[NUM_GPIO_BANKS])
     }
 
     for (cur = 0; cur < ARRAY_SIZE(gpio_names); cur++) {
+        if (!gpio_name_applies(&gpio_names[cur]))
+            continue;
         if ((strncasecmp(name, gpio_names[cur].name, len) == 0) &&
             (wildcard || (gpio_names[cur].name[len] == '\0'))) {
             uint port = gpio_names[cur].port;
@@ -450,7 +499,8 @@ gpio_to_name(int port, int pin)
 {
     uint cur;
     for (cur = 0; cur < ARRAY_SIZE(gpio_names); cur++) {
-        if ((port == gpio_names[cur].port) && (pin == gpio_names[cur].pin))
+        if ((port == gpio_names[cur].port) && (pin == gpio_names[cur].pin) &&
+            gpio_name_applies(&gpio_names[cur]))
             return (gpio_names[cur].name);
     }
     return (NULL);
@@ -470,12 +520,24 @@ gpio_show(int whichport, int pins)
     uint print_all = (whichport < 0) && (pins == 0xffff);
 
     if (print_all) {
-        printf("Socket OE=PA0 LED=PB8 KBRST=PB4 EXT_OE=PB15\n"
-               "Socket A0-A15=PC0-PC15 A13-A19=PA1-PA7 D31=PB12\n"
-               "Flash  D0-D15=PD0-PD15 D16-D31=PE0-PE15\n"
-               "Flash  A18=PB10 RP=PB1 RB=PB15\n"
-               "Flash  A19=PB11 OE=PB13 WE=PB14 OEWE=PB9\n"
-               "USB    V5=PA9 CC1=PA8 CC2=PA10 DM=PA11 DP=PA12\n");
+        if (board_is_ks16) {
+            printf("Socket OE=PB15 CE=PA7 FILTER_OE=PA0 LED=PB8 KBRST=PB4\n"
+                   "Socket A0-A15=PC0-PC15 A13-A17=PA1-PA5\n"
+                   "Flash  D0-D15=PD0-PD15 A18-A20=PB10-PB12\n"
+                   "Flash  OE=PB13 WE=PB14 OEWE=PB9 KS16_DET=PE8,PE14\n");
+        } else if (config.board_rev <= 6) {
+            printf("Socket OE=PA0 LED=PB8 KBRST=PB4\n"
+                   "Socket A0-A15=PC0-PC15 A13-A19=PA1-PA7 D31=PB12\n"
+                   "Flash  D0-D15=PD0-PD15 D16-D31=PE0-PE15\n"
+                   "Flash  A18=PB10 RP=PB1 RB=PB15\n"
+                   "Flash  A19=PB11 OE=PB13 WE=PB14 OEWE=PB9\n");
+        } else {
+            printf("Socket OE=PB15 FILTER_OE=PA0 LED=PB8 KBRST=PB4\n"
+                   "Socket A0-A15=PC0-PC15 A13-A19=PA1-PA7 D31=PB12\n"
+                   "Flash  D0-D15=PD0-PD15 D16-D31=PE0-PE15\n"
+                   "Flash  A18=PB10 A19=PB11 OE=PB13 WE=PB14 OEWE=PB9\n");
+        }
+        printf("USB    V5=PA9 CC1=PA8 CC2=PA10 DM=PA11 DP=PA12\n");
         printf("\nMODE  ");
         for (pin = 15; pin >= 0; pin--)
             printf("%4d", pin);
@@ -685,9 +747,9 @@ gpio_init(void)
      * FLASH_RB       INPUT, PU
      * FLASH_WE       OUTPUT 1       0 if writing       Flash write enable
      * FLASH_OE       INPUT          0 if reading
-     * SOCKET_OE      INPUT, PU      x
+     * FILTER_OE      INPUT, PU      x
      * SOCKET_A0-A19  INPUT          OUTPUT if !KBRST
-     * FLASH_D0-D31   INPUT          OUTPUT if SOCKET_OE & !FLASH_OE
+     * FLASH_D0-D31   INPUT          OUTPUT if FILTER_OE & !FLASH_OE
      * USB_CC1-CC2    INPUT          OUTPUT if USB reset desired
      */
 
@@ -721,8 +783,8 @@ gpio_init(void)
     gpio_setmode(SOCKET_D31_PORT, SOCKET_D31_PIN, GPIO_SETMODE_INPUT);
 
     /* Weakly pull up socket OE# (output enable) */
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);
+    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     /* Weakly pull up flash OE# (output enable) */
     gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);

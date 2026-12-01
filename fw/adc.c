@@ -292,12 +292,9 @@ adc_show_sensors(void)
     printf_reading("Vrefint    ", calc_vref,
                    "V   ADC=%04x scale=%-4u\n", adc[0], scale);
     printf_reading("3.3 V      ", calc_vdda, "V\n");
-
-    if (config.board_rev >= 4) {
-        printf_reading("5.0 V      ", calc_v5,
-                       "V   ADC=%04x %8u\n", adc[2], adc[2] * scale);
-        printf_reading("5.0 V avg  ", avg_v5, "V\n");
-    }
+    printf_reading("5.0 V      ", calc_v5,
+                   "V   ADC=%04x %8u\n", adc[2], adc[2] * scale);
+    printf_reading("5.0 V avg  ", avg_v5, "V\n");
 
     if (adc[1] != 0xfff) {
         /* GD32F107 temperature sensor doesn't seem to work */
@@ -354,35 +351,31 @@ adc_poll(int verbose, int force)
     }
 
     /*
-     * If power is off, drive SOCKET_OE high to prevent the bus buffer
+     * If power is off, drive FILTER_OE high to prevent the bus buffer
      * chips from driving current into the bus of a powered off Amiga.
      */
     if (got_v5_state == false) {
         if (got_v5_count++ > 300) {  // 300 msec
             got_v5_state = true;
-            if (config.board_rev >= 4) {
-                if (v5_good == false) {
-                    if (!board_is_standalone)
-                        printf("Power is off\n");
-                    goto power_is_off;
-                }
+            if (v5_good == false) {
+                if (!board_is_standalone)
+                    printf("Power is off\n");
+                goto power_is_off;
             }
         }
     }
     if (v5_stable != v5_good) {
         if (deglitch == 0) {
             v5_stable = v5_good;
-            if (config.board_rev >= 4) {
-                if (verbose) {
-                    printf("Amiga V5 %sstable at ",
-                           (v5_stable == false) ? "not " : "");
-                    print_reading(avg_v5, "V\n");
-                }
+            if (verbose) {
+                printf("Amiga V5 %sstable at ",
+                       (v5_stable == false) ? "not " : "");
+                print_reading(avg_v5, "V\n");
             }
             if (v5_stable) {
-                /* Just pull up SOCKET_OE */
-                gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-                gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
+                /* Just pull up FILTER_OE */
+                gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);
+                gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN,
                              GPIO_SETMODE_INPUT_PULLUPDOWN);
                 gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
                 gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN,
@@ -392,13 +385,13 @@ adc_poll(int verbose, int force)
 power_is_off:
                 board_state |= BOARD_STATE_OFF;
                 if (config.flags & CF_POWER_OFF_OLD) {
-                    /* Drive SOCKET_OE high */
-                    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
+                    /* Drive FILTER_OE high */
+                    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN,
                                  GPIO_SETMODE_OUTPUT_PPULL_2);
-                    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
+                    gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);
                 } else if (config.board_rev < 10) {
-                    /* Drive FLASH_OE high and SOCKET_OE input */
-                    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
+                    /* Drive FLASH_OE high and FILTER_OE input */
+                    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN,
                                  GPIO_SETMODE_INPUT);
                     gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
                     gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN,

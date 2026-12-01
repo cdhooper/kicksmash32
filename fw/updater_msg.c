@@ -930,6 +930,9 @@ execute_cmd(uint16_t cmd, uint16_t cmd_len)
             reply.si_name[0] = '\0';
             fi = fw_info_find();
             reply.si_size     = (fi == NULL) ? 0 : SWAP32(fi->fi_fw_size);
+            reply.si_board    = persist.sp_is_ks16 ? KS_BOARD_KS16 :
+                                                     KS_BOARD_KS32;
+            reply.si_board_rev = persist.sp_board_rev;
             memset(reply.si_unused, 0, sizeof (reply.si_unused));
             ks_reply(0, KS_STATUS_OK, sizeof (reply), &reply, 0, NULL);
             break;

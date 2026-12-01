@@ -40,7 +40,7 @@ warn_amiga_not_in_reset(void)
         return (1);
     }
 
-    if ((config.board_rev >= 4) && (!v5_stable)) {
+    if (!v5_stable) {
         printf("Fail: Amiga is not powered on\n");
         return (1);
     }
@@ -286,8 +286,12 @@ prom_id(void)
 
     switch (ee_mode) {
         case EE_MODE_16_LOW:
-            printf("%08lx %s\n", part1, ee_id_string(part1));
-            break;
+            if (!board_is_ks16) {
+                printf("%08lx %s\n", part1, ee_id_string(part1));
+                break;
+            }
+            /* Kicksmash16 has two 16-bit flash chips */
+            /* FALLTHROUGH */
         case EE_MODE_32:
         case EE_MODE_32_SWAP:
             printf("%08lx %08lx %s %s\n",

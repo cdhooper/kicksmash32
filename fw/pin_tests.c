@@ -31,6 +31,75 @@
 
 uint8_t  board_is_standalone = 0;
 uint8_t  kbrst_in_amiga = 0;
+uint8_t  board_is_ks16 = 0;
+
+/*
+ * ks16_follows
+ * ------------
+ * Drive one KS16 detect pin to the specified value while the other pin is
+ * weakly pulled to the opposite value. Returns 1 if the other pin follows
+ * the driven value.
+ */
+static uint
+ks16_follows(uint16_t drive_pin, uint16_t sense_pin, uint value)
+{
+    uint got;
+
+    gpio_setv(KS16_DETECT_PORT, sense_pin, !value);
+    gpio_setmode(KS16_DETECT_PORT, sense_pin, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    gpio_setv(KS16_DETECT_PORT, drive_pin, value);
+    gpio_setmode(KS16_DETECT_PORT, drive_pin, GPIO_SETMODE_OUTPUT_PPULL_2);
+    timer_delay_usec(2);
+    got = !!gpio_get(KS16_DETECT_PORT, sense_pin);
+    gpio_setmode(KS16_DETECT_PORT, drive_pin, GPIO_SETMODE_INPUT_PULLUPDOWN);
+
+    return (got == value);
+}
+
+/*
+ * ks16_detect
+ * -----------
+ * Detect whether this is a Kicksmash16 board and set or clear CF_IS_KS16.
+ * On Kicksmash16, PE8 and PE14 are connected together through a 2.2k
+ * resistor. On Kicksmash32, they are FLASH_D24 and FLASH_D30, which are
+ * not connected to each other.
+ *
+ * On a Kicksmash32 in a running Amiga, the flash may be driving D24 and
+ * D30 (Amiga ROM reads assert FLASH_OE through R7). Each pin is driven
+ * only briefly, and all checks must pass over several rounds, so the
+ * flash can't produce a false match.
+ *
+ * This must be called after config_read() because that replaces the
+ * config flags, and before anything that depends on the board type.
+ */
+static void
+ks16_detect(void)
+{
+    uint round;
+    uint pass = 0;
+
+#define KS16_DETECT_ROUNDS 4
+    for (round = 0; round < KS16_DETECT_ROUNDS; round++) {
+        pass += ks16_follows(KS16_DETECT1_PIN, KS16_DETECT2_PIN, 1);
+        pass += ks16_follows(KS16_DETECT1_PIN, KS16_DETECT2_PIN, 0);
+        pass += ks16_follows(KS16_DETECT2_PIN, KS16_DETECT1_PIN, 1);
+        pass += ks16_follows(KS16_DETECT2_PIN, KS16_DETECT1_PIN, 0);
+    }
+
+    /* Restore weak pull down */
+    gpio_setv(KS16_DETECT_PORT, KS16_DETECT1_PIN | KS16_DETECT2_PIN, 0);
+    gpio_setmode(KS16_DETECT_PORT, KS16_DETECT1_PIN | KS16_DETECT2_PIN,
+                 GPIO_SETMODE_INPUT_PULLUPDOWN);
+
+    board_is_ks16 = (pass == KS16_DETECT_ROUNDS * 4);
+    persist.sp_is_ks16 = board_is_ks16;  // Updater needs bank select pins
+    if (board_is_ks16) {
+        config.flags |= CF_IS_KS16;
+        printf("Kicksmash16\n");
+    } else {
+        config.flags &= ~CF_IS_KS16;
+    }
+}
 
 
 #define PIN_EXT_PULLDOWN 0  // Pin is externally pulled down
@@ -52,7 +121,7 @@ typedef struct {
 
 static const pin_config_t pin_config[] =
 {
-    /* In Kicksmash Rev 10, KBRST affects SOCKET_OE and FLASH OE */
+    /* In Kicksmash Rev 10, KBRST affects FILTER_OE and FLASH OE */
 //  { "KBRST",      KBRST_PORT,      KBRST_PIN,      FS_PD, PIN_INPUT },
 //  { "FLASH_RB",   FLASH_RB_PORT,   FLASH_RB_PIN,   FS_PU, PIN_INPUT },
     { "FLASH_WE",   FLASH_WE_PORT,   FLASH_WE_PIN,   FS_PU, PIN_EXT_PULLUP },
@@ -60,7 +129,7 @@ static const pin_config_t pin_config[] =
     { "FLASH_A18",  FLASH_A18_PORT,  FLASH_A18_PIN,  FS_PD, PIN_INPUT },
     { "FLASH_A19",  FLASH_A19_PORT,  FLASH_A19_PIN,  FS_PD, PIN_INPUT },
     { "SOCKET_D31", SOCKET_D31_PORT, SOCKET_D31_PIN, FS_IN, PIN_INPUT },
-    { "SOCKET_OE",  SOCKET_OE_PORT,  SOCKET_OE_PIN,  FS_PU, PIN_INPUT },
+    { "FILTER_OE",  FILTER_OE_PORT,  FILTER_OE_PIN,  FS_PU, PIN_INPUT },
     { "FLASH_OEWE", FLASH_OEWE_PORT, FLASH_OEWE_PIN, FS_0,  PIN_EXT_PULLDOWN },
     { "BOOT1",      GPIOB,           GPIO2,          FS_IN, PIN_EXT_PULLDOWN },
     /* USB-C host may pull these low */
@@ -68,12 +137,46 @@ static const pin_config_t pin_config[] =
 //  { "USB_CC2",    USB_CC2_PORT,    USB_CC2_PIN,    FS_IN, PIN_EXT_PULLDOWN },
 };
 
+/* True if port and pin match the named signal (name##_PORT, name##_PIN) */
+#define PIN_IS(port, pin, name) \
+    (((port) == name##_PORT) && ((pin) == name##_PIN))
+
+/* True if port and pin are FILTER_OE or FLASH_OE (follow OE gate inputs) */
+#define PIN_IS_OE(port, pin) \
+    (PIN_IS(port, pin, FILTER_OE) || PIN_IS(port, pin, FLASH_OE))
+
+/*
+ * pin_data_count
+ * --------------
+ * Returns the number of flash data pins (D0-D31 on Kicksmash32, D0-D15
+ * on Kicksmash16).
+ */
+static uint
+pin_data_count(void)
+{
+    return (board_is_ks16 ? 16 : 32);
+}
+
+/*
+ * pin_count
+ * ---------
+ * Returns the total number of pins verified by pin_tests(): the pin_config[]
+ * table, the flash data pins, A0-A15, and PA4-PA7.
+ */
+static uint
+pin_count(void)
+{
+    return (ARRAY_SIZE(pin_config) + pin_data_count() + 16 + 4);
+}
+
 static const char *
 pin_config_get(uint pos, uint32_t *port, uint16_t *pin, char *buf)
 {
     if (pos < ARRAY_SIZE(pin_config)) {
         *port = pin_config[pos].port;
         *pin  = pin_config[pos].pin;
+        if (board_is_ks16 && PIN_IS(*port, *pin, SOCKET_D31))
+            return ("FLASH_A20");  // Kicksmash16 has no D31
         return (pin_config[pos].name);
     }
     pos -= ARRAY_SIZE(pin_config);
@@ -85,14 +188,15 @@ pin_config_get(uint pos, uint32_t *port, uint16_t *pin, char *buf)
         return (buf);
     }
     pos -= 16;
-    if (pos < 16) {
+    if ((pos < 16) && !board_is_ks16) {
         /* D16-D31 */
         *port = FLASH_D16_PORT;
         *pin  = BIT(pos);
         sprintf(buf, "D%u", pos + 16);
         return (buf);
     }
-    pos -= 16;
+    if (!board_is_ks16)
+        pos -= 16;
     if (pos < 16) {
         /* A0-A15 */
         *port = SOCKET_A0_PORT;
@@ -102,16 +206,64 @@ pin_config_get(uint pos, uint32_t *port, uint16_t *pin, char *buf)
     }
     pos -= 16;
     if (pos < 4) {
-        /* A16-A19 */
+        /* A16-A19 (Kicksmash16: A16, A17, PA6 not connected, SOCKET_CE) */
+        static const char * const ks16_names[] = { "A16", "A17", "PA6", "CE" };
         *port = SOCKET_A16_PORT;
         *pin  = SOCKET_A16_PIN << pos;
+        if (board_is_ks16)
+            return (ks16_names[pos]);
         sprintf(buf, "A%u", pos + 16);
         return (buf);
     }
-    printf("BUG: pin_config_get(%u)\n", ARRAY_SIZE(pin_config) + 32 + 16 + pos);
+    printf("BUG: pin_config_get(%u)\n", pin_count() + pos - 4);
     *port = 0;
     *pin = 0;
     return (NULL);
+}
+
+typedef struct {
+    uint32_t port1;
+    uint16_t pin1;
+    uint32_t port2;
+    uint16_t pin2;
+} pin_pair_t;
+
+/*
+ * Pins which are connected to each other through a resistor. The first
+ * PIN_LINKED_ALL entries apply to all boards; the rest are Kicksmash32
+ * only (on Kicksmash16, PA6 is not connected and PA7 is SOCKET_CE).
+ */
+static const pin_pair_t pin_linked[] =
+{
+    { FLASH_OE_PORT,  FLASH_OE_PIN,  FILTER_OE_PORT,  FILTER_OE_PIN },
+    { FLASH_A18_PORT, FLASH_A18_PIN, SOCKET_A18_PORT, SOCKET_A18_PIN },
+    { FLASH_A19_PORT, FLASH_A19_PIN, SOCKET_A19_PORT, SOCKET_A19_PIN },
+};
+#define PIN_LINKED_ALL 1
+
+/*
+ * pins_are_linked
+ * ---------------
+ * Returns true if the two pins are connected to each other through a
+ * resistor, so driving one is expected to affect the other.
+ */
+static uint
+pins_are_linked(uint32_t port1, uint16_t pin1, uint32_t port2, uint16_t pin2)
+{
+    uint cur;
+
+    uint count = board_is_ks16 ? PIN_LINKED_ALL : ARRAY_SIZE(pin_linked);
+
+    for (cur = 0; cur < count; cur++) {
+        const pin_pair_t *pp = &pin_linked[cur];
+        if (((port1 == pp->port1) && (pin1 == pp->pin1) &&
+             (port2 == pp->port2) && (pin2 == pp->pin2)) ||
+            ((port1 == pp->port2) && (pin1 == pp->pin2) &&
+             (port2 == pp->port1) && (pin2 == pp->pin1))) {
+            return (1);
+        }
+    }
+    return (0);
 }
 
 /*
@@ -133,6 +285,17 @@ check_board_standalone(void)
     uint16_t saw;
     uint     armed;
     uint16_t conn;
+    uint     bit;
+    uint     bfirst;     // First bank select address line (A17 or A18)
+    uint32_t bport;      // GPIO port of bank select lines
+    uint16_t bpins[3];   // GPIO pins of bank select lines
+    uint16_t bmask;      // All bank select line pins
+    static const uint32_t no_addr_state[] = {
+        BOARD_STATE_NO_A17, BOARD_STATE_NO_A18,
+        BOARD_STATE_NO_A19, BOARD_STATE_NO_A20,
+    };
+
+    ks16_detect();
 
     /*
      * Test if KBRST is connected. If connected, pin should be high
@@ -198,9 +361,10 @@ check_board_standalone(void)
     addr_conn = conn ? 1 : 0;
     gpio_setmode(SOCKET_A0_PORT, 0xffff, GPIO_SETMODE_INPUT);
 
-    if (addr_conn) {
+    if (addr_conn && !board_is_ks16) {
         /*
          * Test whether D31 is connected to the Amiga.
+         * Kicksmash16 has no D31 (PB12 is FLASH_A20).
          *
          * In the first test (0), pull D31 pin low and wait for up to
          * 2 ms for the pin to go high. If the pin was not seen low,
@@ -249,40 +413,55 @@ check_board_standalone(void)
     }
 
     /*
-     * Test whether A18 and A19 are connected to the Amiga.
+     * Test whether the bank select address lines are connected to the
+     * Amiga. On Kicksmash32, these are A17, A18, and A19 (sensed at
+     * PA5-PA7). On Kicksmash16, A17 is a required socket address input,
+     * and the bank select lines are A18, A19, and A20 (PB10-PB12, which
+     * connect to the Amiga through R9, R8, and R16).
      *
-     * In the first test (0), set both pins high and wait for up to
-     * 1 ms for the pins to go high. If a pin was not seen high or
+     * In the first test (0), set all pins high and wait for up to
+     * 10 ms for the pins to go high. If a pin was not seen high or
      * last read was not high, then the pin is connected.
      *
-     * In the second pass (1), set both pins low and wait for up to
-     * 1 ms for the pins to go low. If a pin was not seen low or
+     * In the second pass (1), set all pins low and wait for up to
+     * 10 ms for the pins to go low. If a pin was not seen low or
      * last read was not low, then the pin is connected.
      *
      * The test will finish sooner (armed) if the state is first the
      * same and then opposite of whether the pin is pulled low or high.
      */
-    gpio_setmode(FLASH_A18_PORT, FLASH_A18_PIN | FLASH_A19_PIN,
-                 GPIO_SETMODE_INPUT);
-    gpio_setmode(SOCKET_A16_PORT,
-                 FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN,
-                 GPIO_SETMODE_INPUT_PULLUPDOWN);
+    if (board_is_ks16) {
+        bfirst   = 18;
+        bport    = FLASH_A18_PORT;
+        bpins[0] = FLASH_A18_PIN;
+        bpins[1] = FLASH_A19_PIN;
+        bpins[2] = FLASH_A20_PIN;
+    } else {
+        /* PB10 and PB11 share the A18 and A19 nets with PA6 and PA7 */
+        gpio_setmode(FLASH_A18_PORT, FLASH_A18_PIN | FLASH_A19_PIN,
+                     GPIO_SETMODE_INPUT);
+        bfirst   = 17;
+        bport    = SOCKET_A16_PORT;
+        bpins[0] = FLASH_A17_PIN;
+        bpins[1] = SOCKET_A18_PIN;
+        bpins[2] = SOCKET_A19_PIN;
+    }
+    bmask = bpins[0] | bpins[1] | bpins[2];
+    gpio_setmode(bport, bmask, GPIO_SETMODE_INPUT_PULLUPDOWN);
     conn = 0;
 
     for (pass = 0; pass <= 1; pass++) {
-        gpio_setv(SOCKET_A16_PORT,
-                  FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN, pass);
+        gpio_setv(bport, bmask, pass);
         armed = 0;
         timeout = timer_tick_plus_msec(10);
         while (timer_tick_has_elapsed(timeout) == false) {
             uint igot;
-            got = gpio_get(SOCKET_A16_PORT,
-                           FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN);
+            got = gpio_get(bport, bmask);
             if (pass == 0) {
                 igot = got;
-                got ^= (FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN);
+                got ^= bmask;
             } else {
-                igot = got ^ (FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN);
+                igot = got ^ bmask;
             }
 
             /* Arm if got is same as pull-up or pull-down */
@@ -292,13 +471,11 @@ check_board_standalone(void)
             conn |= (armed & igot);
 
             /* If all are connected, then stop early */
-            if ((conn & (FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN)) ==
-                        (FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN)) {
+            if ((conn & bmask) == bmask)
                 break;
-            }
         }
         /* Anything which didn't arm within timeout period is connected */
-        conn |= (armed ^ ((FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN)));
+        conn |= (armed ^ bmask);
 
         if (kbrst_in_amiga)
             break;  // Only run pass 0
@@ -306,24 +483,18 @@ check_board_standalone(void)
     printf("Connected: ");
     if (addr_conn)
         printf("A0-A16 ");
-    if (!(conn & FLASH_A17_PIN)) {
-        board_state |= BOARD_STATE_NO_A17;
-        putchar('!');
+    for (bit = 0; bit < ARRAY_SIZE(bpins); bit++) {
+        if (!(conn & bpins[bit])) {
+            board_state |= no_addr_state[bfirst - 17 + bit];
+            putchar('!');
+        }
+        printf("A%u ", bfirst + bit);
     }
-    printf("A17 ");
-    if (!(conn & SOCKET_A18_PIN)) {
-        board_state |= BOARD_STATE_NO_A18;
-        putchar('!');
+    if (!board_is_ks16) {
+        if (!d31_conn)
+            putchar('!');
+        printf("D31 ");
     }
-    printf("A18 ");
-    if (!(conn & SOCKET_A19_PIN)) {
-        board_state |= BOARD_STATE_NO_A19;
-        putchar('!');
-    }
-    printf("A19 ");
-    if (!d31_conn)
-        putchar('!');
-    printf("D31 ");
     if (!kbrst_in_amiga) {
         board_state |= BOARD_STATE_NO_KBRST;
         putchar('!');
@@ -339,17 +510,13 @@ check_board_standalone(void)
         goto in_amiga;  // Can't do further tests in a running Amiga
     }
 
-    if (d31_conn ||
-        (conn & (FLASH_A17_PIN | SOCKET_A18_PIN | SOCKET_A19_PIN))) {
+    if (d31_conn || (conn & bmask)) {
         printf("\n");
         if (d31_conn)
             printf("%s connected but KBRST is not\n", "D31");
-        if (conn & FLASH_A17_PIN)
-            printf("%s connected but KBRST is not\n", "A17");
-        if (conn & FLASH_A18_PIN)
-            printf("%s connected but KBRST is not\n", "A18");
-        if (conn & FLASH_A19_PIN)
-            printf("%s connected but KBRST is not\n", "A19");
+        for (bit = 0; bit < ARRAY_SIZE(bpins); bit++)
+            if (conn & bpins[bit])
+                printf("A%u connected but KBRST is not\n", bfirst + bit);
         led_alert(1);
         goto in_amiga;
     }
@@ -367,23 +534,51 @@ check_board_standalone(void)
     gpio_setmode(FLASH_D0_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
     gpio_setmode(FLASH_D16_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
     saw = 0;
-    for (pass = 0; pass <= 1; pass++) {
-        gpio_setv(FLASH_D0_PORT, 0xffff, pass);
-        gpio_setv(FLASH_D16_PORT, 0xffff, pass);
-        timer_delay_msec(1);
-        oe_output(0);
-        oe_output_enable();
-        got  = gpio_get(FLASH_D0_PORT, 0xffff);
-        got2 = gpio_get(FLASH_D16_PORT, 0xffff);
-        if (pass == 1) {
-            got = ~got;
-            got2 = ~got2;
+    if (board_is_ks16) {
+        /*
+         * Kicksmash16: both flash chips are on D0-D15. Flash0 is
+         * selected by A20=0 and Flash1 by A20=1.
+         */
+        uint chip;
+        gpio_setmode(FLASH_A20_PORT, FLASH_A20_PIN,
+                     GPIO_SETMODE_OUTPUT_PPULL_2);
+        for (chip = 0; chip <= 1; chip++) {
+            gpio_setv(FLASH_A20_PORT, FLASH_A20_PIN, chip);
+            for (pass = 0; pass <= 1; pass++) {
+                gpio_setv(FLASH_D0_PORT, 0xffff, pass);
+                timer_delay_msec(1);
+                oe_output(0);
+                oe_output_enable();
+                got = gpio_get(FLASH_D0_PORT, 0xffff);
+                if (pass == 1)
+                    got = ~got;
+                oe_output_disable();
+                if (got != 0)
+                    saw |= BIT(chip);
+            }
         }
-        oe_output_disable();
-        if (got != 0)
-            saw |= BIT(0);
-        if (got2 != 0)
-            saw |= BIT(1);
+        gpio_setv(FLASH_A20_PORT, FLASH_A20_PIN, 0);
+        gpio_setmode(FLASH_A20_PORT, FLASH_A20_PIN,
+                     GPIO_SETMODE_INPUT_PULLUPDOWN);
+    } else {
+        for (pass = 0; pass <= 1; pass++) {
+            gpio_setv(FLASH_D0_PORT, 0xffff, pass);
+            gpio_setv(FLASH_D16_PORT, 0xffff, pass);
+            timer_delay_msec(1);
+            oe_output(0);
+            oe_output_enable();
+            got  = gpio_get(FLASH_D0_PORT, 0xffff);
+            got2 = gpio_get(FLASH_D16_PORT, 0xffff);
+            if (pass == 1) {
+                got = ~got;
+                got2 = ~got2;
+            }
+            oe_output_disable();
+            if (got != 0)
+                saw |= BIT(0);
+            if (got2 != 0)
+                saw |= BIT(1);
+        }
     }
     oe_output(1);
 
@@ -507,23 +702,35 @@ pin_test_oewe(uint verbose)
     uint16_t start;
     uint64_t nsec_0;
     uint64_t nsec_1;
+    uint32_t oe_port;
+    uint16_t oe_pin;
 
     /* Set default state for OE, WE, and OEWE */
     gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
     gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     if (config.flags & CF_OE_GATE) {
-        /* Active component driving SOCKET_OE -- need to affect its inputs */
+        /*
+         * Active component driving FILTER_OE -- drive its SOCKET_OE input
+         * and hold the other inputs inactive (KBRST high, SOCKET_CE low).
+         */
+        oe_port = SOCKET_OE_PORT;
+        oe_pin  = SOCKET_OE_PIN;
+
         gpio_setv(KBRST_PORT, KBRST_PIN, 1);  // Pull up KBRST
         gpio_setmode(KBRST_PORT, KBRST_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
-        gpio_setv(GPIOB, GPIO15, 1);  // Pull up CE
-        gpio_setmode(GPIOB, GPIO15, GPIO_SETMODE_INPUT_PULLUPDOWN);
+        if (board_is_ks16) {
+            gpio_setv(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN, 0);
+            gpio_setmode(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN,
+                         GPIO_SETMODE_INPUT_PULLUPDOWN);
+        }
     } else {
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-        gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
-                     GPIO_SETMODE_INPUT_PULLUPDOWN);
+        oe_port = FILTER_OE_PORT;
+        oe_pin  = FILTER_OE_PIN;
     }
+    gpio_setv(oe_port, oe_pin, 1);  // Pull up OE
+    gpio_setmode(oe_port, oe_pin, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     gpio_setv(FLASH_OEWE_PORT, FLASH_OEWE_PIN, 1);
     gpio_setmode(FLASH_OEWE_PORT, FLASH_OEWE_PIN,
@@ -536,8 +743,8 @@ pin_test_oewe(uint verbose)
     timer_delay_msec(10);
 
     /* Socket OE should be high */
-    if (gpio_get(SOCKET_OE_PORT, SOCKET_OE_PIN) == 0) {
-        printf("FAIL SOCKET_OE is low -- check for short\n");
+    if (gpio_get(FILTER_OE_PORT, FILTER_OE_PIN) == 0) {
+        printf("FAIL FILTER_OE is low -- check for short\n");
         return (1);
     }
 
@@ -560,38 +767,29 @@ pin_test_oewe(uint verbose)
         return (1);
     }
 
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);
+    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     if (config.flags & CF_OE_GATE) {
-        gpio_setv(KBRST_PORT, KBRST_PIN, 1);
-        gpio_setmode(KBRST_PORT, KBRST_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
-
-        gpio_setv(GPIOB, GPIO15, 1);  // Actual SOCKET_OE in newer boards
-        gpio_setmode(GPIOB, GPIO15, GPIO_SETMODE_OUTPUT_PPULL_2);
+        gpio_setv(oe_port, oe_pin, 1);
 
         gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 0);
         gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN, GPIO_SETMODE_OUTPUT_PPULL_10);
     } else {
-        /* Drive SOCKET_OE low */
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 0);
-        gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
-                     GPIO_SETMODE_OUTPUT_PPULL_2);
+        /* Drive OE low */
+        gpio_setv(oe_port, oe_pin, 0);
     }
+    gpio_setmode(oe_port, oe_pin, GPIO_SETMODE_OUTPUT_PPULL_2);
     timer_delay_msec(1);
 
-    /* FLASH_OE should be low because SOCKET_OE is driving it */
+    /* FLASH_OE should be low because FILTER_OE is driving it */
     if (gpio_get(FLASH_OE_PORT, FLASH_OE_PIN) != 0) {
         printf("FAIL FLASH_OE is high -- check R7\n");
         return (1);
     }
 
-    /* Drive SOCKET_OE high */
-    if (config.flags & CF_OE_GATE) {
-        gpio_setv(GPIOB, GPIO15, 1);  // Actual SOCKET_OE in newer boards
-    } else {
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    }
+    /* Drive OE high */
+    gpio_setv(oe_port, oe_pin, 1);
 
     /* Drive FLASH_OE high */
     gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
@@ -601,35 +799,27 @@ pin_test_oewe(uint verbose)
     gpio_setv(FLASH_OEWE_PORT, FLASH_OEWE_PIN, 1);
     gpio_setmode(FLASH_OEWE_PORT, FLASH_OEWE_PIN, GPIO_SETMODE_OUTPUT_PPULL_2);
 
-    /* FLASH_WE should still be high because SOCKET_OE is high */
+    /* FLASH_WE should still be high because FILTER_OE is high */
     if (gpio_get(FLASH_WE_PORT, FLASH_WE_PIN) == 0) {
         printf("FAIL FLASH_WE is low -- check Q3\n");
         return (1);
     }
 
-    /* Drive SOCKET_OE low */
-    if (config.flags & CF_OE_GATE) {
-        gpio_setv(GPIOB, GPIO15, 0);  // Actual SOCKET_OE in newer boards
-    } else {
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 0);
-    }
+    /* Drive OE low */
+    gpio_setv(oe_port, oe_pin, 0);
     timer_delay_usec(2);
 
-    /* FLASH_WE should be low because SOCKET_OE is low */
+    /* FLASH_WE should be low because FILTER_OE is low */
     if (gpio_get(FLASH_WE_PORT, FLASH_WE_PIN) != 0) {
         printf("FAIL FLASH_WE is high -- check Q2/Q3\n");
         return (1);
     }
 
-    /* Drive SOCKET_OE high */
-    if (config.flags & CF_OE_GATE) {
-        gpio_setv(GPIOB, GPIO15, 1);  // Actual SOCKET_OE in newer boards
-    } else {
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    }
+    /* Drive OE high */
+    gpio_setv(oe_port, oe_pin, 1);
     timer_delay_msec(10);
 
-    /* FLASH_WE should be high because SOCKET_OE is high */
+    /* FLASH_WE should be high because FILTER_OE is high */
     if (gpio_get(FLASH_WE_PORT, FLASH_WE_PIN) == 0) {
         printf("FAIL FLASH_WE is low -- check Q2/Q3\n");
         return (1);
@@ -640,7 +830,7 @@ pin_test_oewe(uint verbose)
     (void) timer_tick_get_fast();
     for (count = 0; count < 1000; count++) {
         start = timer_tick_get_fast();
-        gpio_set_1_fast(SOCKET_OE_PORT, SOCKET_OE_PIN);
+        gpio_set_1_fast(oe_port, oe_pin);
         (void) gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN);
         __asm("nop");  // operation: "!= 0"
         ticks_overhead += (uint16_t) (timer_tick_get_fast() - start);
@@ -648,43 +838,23 @@ pin_test_oewe(uint verbose)
     enable_irq();
 
     /* Measure time it takes for Q2 and Q3 to react */
-    if (config.flags & CF_OE_GATE) {
-        disable_irq();
-        for (count = 0; count < 1000; count++) {
-            /* Time to low */
-            start = timer_tick_get_fast();
-            gpio_set_0_fast(GPIOB, GPIO15);
-            while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) != 0)
-                ;
-            ticks_to_0_total += (uint16_t) (timer_tick_get_fast() - start);
+    disable_irq();
+    for (count = 0; count < 1000; count++) {
+        /* Time to low */
+        start = timer_tick_get_fast();
+        gpio_set_0_fast(oe_port, oe_pin);
+        while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) != 0)
+            ;
+        ticks_to_0_total += (uint16_t) (timer_tick_get_fast() - start);
 
-            /* Time to high */
-            start = timer_tick_get_fast();
-            gpio_set_1_fast(GPIOB, GPIO15);
-            while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) == 0)
-                ;
-            ticks_to_1_total += (uint16_t) (timer_tick_get_fast() - start);
-        }
-        enable_irq();
-    } else {
-        disable_irq();
-        for (count = 0; count < 1000; count++) {
-            /* Time to low */
-            start = timer_tick_get_fast();
-            gpio_set_0_fast(SOCKET_OE_PORT, SOCKET_OE_PIN);
-            while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) != 0)
-                ;
-            ticks_to_0_total += (uint16_t) (timer_tick_get_fast() - start);
-
-            /* Time to high */
-            start = timer_tick_get_fast();
-            gpio_set_1_fast(SOCKET_OE_PORT, SOCKET_OE_PIN);
-            while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) == 0)
-                ;
-            ticks_to_1_total += (uint16_t) (timer_tick_get_fast() - start);
-        }
-        enable_irq();
+        /* Time to high */
+        start = timer_tick_get_fast();
+        gpio_set_1_fast(oe_port, oe_pin);
+        while (gpio_get_fast(FLASH_WE_PORT, FLASH_WE_PIN) == 0)
+            ;
+        ticks_to_1_total += (uint16_t) (timer_tick_get_fast() - start);
     }
+    enable_irq();
 
     ticks_to_0_total -= ticks_overhead;
     ticks_to_1_total -= ticks_overhead;
@@ -701,9 +871,9 @@ pin_test_oewe(uint verbose)
 #define NSEC_1_FAIL 250
     if ((nsec_0 > NSEC_0_FAIL) || (nsec_1 > NSEC_1_FAIL)) {
         printf("Pin test failure\n");
-        printf("%4s SOCKET_OE -> FLASH_WE time to 0 = %llu nsec\n",
+        printf("%4s FILTER_OE -> FLASH_WE time to 0 = %llu nsec\n",
                (nsec_0 > NSEC_0_FAIL) ? "FAIL" : "", nsec_0);
-        printf("%4s SOCKET_OE -> FLASH_WE time to 1 = %llu nsec\n",
+        printf("%4s FILTER_OE -> FLASH_WE time to 1 = %llu nsec\n",
                (nsec_1 > NSEC_1_FAIL) ? "FAIL" : "", nsec_1);
         return (1);
     }
@@ -717,14 +887,8 @@ pin_test_oewe(uint verbose)
     gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
     gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
-    if (config.flags & CF_OE_GATE) {
-        gpio_setv(GPIOB, GPIO15, 1);
-        gpio_setmode(GPIOB, GPIO15, GPIO_SETMODE_INPUT_PULLUPDOWN);
-    } else {
-        gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-        gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,
-                     GPIO_SETMODE_INPUT_PULLUPDOWN);
-    }
+    gpio_setv(oe_port, oe_pin, 1);
+    gpio_setmode(oe_port, oe_pin, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     gpio_setv(FLASH_OEWE_PORT, FLASH_OEWE_PIN, 1);
     gpio_setmode(FLASH_OEWE_PORT, FLASH_OEWE_PIN,
@@ -737,17 +901,75 @@ pin_test_oewe(uint verbose)
 }
 
 /*
+ * flash_data_mask
+ * ---------------
+ * Returns the mask of flash data pins present on this board.
+ */
+static uint32_t
+flash_data_mask(void)
+{
+    return (board_is_ks16 ? 0x0000ffff : 0xffffffff);
+}
+
+/*
+ * flash_data_pull
+ * ---------------
+ * Weakly pull the flash data pins up (1) or down (0).
+ */
+static void
+flash_data_pull(uint value)
+{
+    gpio_setv(FLASH_D0_PORT, 0xffff, value);
+    if (!board_is_ks16)
+        gpio_setv(FLASH_D16_PORT, 0xffff, value);
+}
+
+/*
+ * flash_data_get
+ * --------------
+ * Returns the current value of the flash data pins present on this board.
+ */
+static uint32_t
+flash_data_get(void)
+{
+    uint32_t data = gpio_get(FLASH_D0_PORT, 0xffff);
+    if (!board_is_ks16)
+        data |= (gpio_get(FLASH_D16_PORT, 0xffff) << 16);
+    return (data);
+}
+
+/*
+ * print_data_pins
+ * ---------------
+ * Show the names of the data pins which are set in mask.
+ */
+static void
+print_data_pins(const char *msg, uint32_t mask)
+{
+    uint pin;
+
+    printf("%s", msg);
+    for (pin = 0; pin < 32; pin++)
+        if (mask & BIT(pin))
+            printf(" D%u", pin);
+    printf("\n");
+}
+
+/*
  * pin_test_flash_data
  * -------------------
  * Verify connection between STM32 and flash through the data pins.
+ * On Kicksmash16, each of the two 16-bit flash chips (selected by A20)
+ * is tested.
  */
 static uint
 pin_test_flash_data(uint verbose)
 {
     uint32_t data;
-    uint     pin;
+    uint32_t dmask = flash_data_mask();
     uint     errs = 0;
-    uint32_t floating = 0xffffffff;
+    uint     chip;
+    uint     chips = board_is_ks16 ? 2 : 1;
 
     /* Disable OEWE */
     gpio_setv(FLASH_OEWE_PORT, FLASH_OEWE_PIN, 0);
@@ -759,118 +981,165 @@ pin_test_flash_data(uint verbose)
 
     /* Pull up data lines */
     gpio_setmode(FLASH_D0_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
-    gpio_setmode(FLASH_D16_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
-    gpio_setv(FLASH_D0_PORT, 0xffff, 1);
-    gpio_setv(FLASH_D16_PORT, 0xffff, 1);
+    if (!board_is_ks16)
+        gpio_setmode(FLASH_D16_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    flash_data_pull(1);
     timer_delay_msec(1);
 
-    data = gpio_get(FLASH_D0_PORT, 0xffff) |
-           (gpio_get(FLASH_D16_PORT, 0xffff) << 16);
-    if (data != 0xffffffff) {
-        printf("FAIL: Data stuck low:");
-        for (pin = 0; pin < 32; pin++)
-            if ((data & BIT(pin)) == 0)
-                printf(" D%u", pin);
-        printf("\n");
+    data = flash_data_get();
+    if (data != dmask) {
+        print_data_pins("FAIL: Data stuck low:", ~data & dmask);
         errs++;
     }
 
     /* Pull down data lines */
-    gpio_setv(FLASH_D0_PORT, 0xffff, 0);
-    gpio_setv(FLASH_D16_PORT, 0xffff, 0);
+    flash_data_pull(0);
     timer_delay_msec(1);
 
-    data = gpio_get(FLASH_D0_PORT, 0xffff) |
-           (gpio_get(FLASH_D16_PORT, 0xffff) << 16);
-    if (data != 0x00000000) {
-        printf("FAIL: Data stuck high:");
-        for (pin = 0; pin < 32; pin++)
-            if ((data & BIT(pin)) != 0)
-                printf(" D%u", pin);
-        printf("\n");
+    data = flash_data_get();
+    if (data != 0) {
+        print_data_pins("FAIL: Data stuck high:", data);
         errs++;
     }
 
     if (errs)
         return (1);
 
-    /* Set Flash to drive data lines */
-    gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 0);
-    timer_delay_usec(1);
+    if (board_is_ks16)
+        gpio_setmode(FLASH_A20_PORT, FLASH_A20_PIN, GPIO_SETMODE_OUTPUT_PPULL_2);
 
-    data = gpio_get(FLASH_D0_PORT, 0xffff) |
-           (gpio_get(FLASH_D16_PORT, 0xffff) << 16);
+    for (chip = 0; chip < chips; chip++) {
+        uint32_t floating = dmask;
 
-    /* Any bits which are 1 are not floating */
-    floating &= ~data;
+        if (board_is_ks16)
+            gpio_setv(FLASH_A20_PORT, FLASH_A20_PIN, chip);  // Select chip
 
-    /* Pull up data lines */
-    gpio_setv(FLASH_D0_PORT, 0xffff, 1);
-    gpio_setv(FLASH_D16_PORT, 0xffff, 1);
-    timer_delay_msec(1);
+        /* Pull down data lines and set Flash to drive data lines */
+        flash_data_pull(0);
+        gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 0);
+        timer_delay_usec(1);
 
-    data = gpio_get(FLASH_D0_PORT, 0xffff) |
-           (gpio_get(FLASH_D16_PORT, 0xffff) << 16);
+        data = flash_data_get();
 
-    /* Any bits which are 0 are not floating */
-    floating &= data;
+        /* Any bits which are 1 are not floating */
+        floating &= ~data;
 
-    /* Stop Flash from driving data lines */
-    gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
+        /* Pull up data lines */
+        flash_data_pull(1);
+        timer_delay_msec(1);
+
+        data = flash_data_get();
+
+        /* Any bits which are 0 are not floating */
+        floating &= data;
+
+        /* Stop Flash from driving data lines */
+        gpio_setv(FLASH_OE_PORT, FLASH_OE_PIN, 1);
+
+        if (floating) {
+            if (board_is_ks16)
+                printf("FAIL: Flash%u", chip);
+            else
+                printf("FAIL:");
+            print_data_pins(" Data from flash floating:", floating);
+            errs++;
+        }
+    }
     gpio_setmode(FLASH_OE_PORT, FLASH_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
-
-    if (floating) {
-        printf("FAIL: Data from flash floating:");
-        for (pin = 0; pin < 32; pin++)
-            if ((floating & BIT(pin)) != 0)
-                printf(" D%u", pin);
-        printf("\n");
-        errs++;
+    if (board_is_ks16) {
+        gpio_setv(FLASH_A20_PORT, FLASH_A20_PIN, 0);
+        gpio_setmode(FLASH_A20_PORT, FLASH_A20_PIN,
+                     GPIO_SETMODE_INPUT_PULLUPDOWN);
     }
 
     return (errs);
 }
 
+/*
+ * oe_gate_read
+ * ------------
+ * Set the OE gate (U11) inputs and return the FILTER_OE value. FILTER_OE
+ * is only sensed (weak pull-up), never driven, because when the gate is
+ * bypassed (J1 on Kicksmash32, R17 on Kicksmash16), it is directly
+ * connected to SOCKET_OE. SOCKET_CE only reaches the STM32 on Kicksmash16.
+ */
+static uint
+oe_gate_read(uint socket_oe, uint socket_ce, uint kbrst)
+{
+    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, socket_oe);
+    if (board_is_ks16)
+        gpio_setv(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN, socket_ce);
+    gpio_setv(KBRST_PORT, KBRST_PIN, kbrst);
+    timer_delay_usec(50);
+    return (!!gpio_get(FILTER_OE_PORT, FILTER_OE_PIN));
+}
+
+/*
+ * test_new_style_socket_oe
+ * ------------------------
+ * Determine whether FILTER_OE is driven by an OE gate and set CF_OE_GATE.
+ *
+ * Kicksmash32 Rev 10 and Kicksmash16 have either an OE gate (U11 and a
+ * KBRST inverter) or a bypass (J1 on Kicksmash32, R17 on Kicksmash16).
+ * With the gate, FILTER_OE = SOCKET_OE | SOCKET_CE | ~KBRST. With the
+ * bypass, FILTER_OE follows SOCKET_OE. On older Kicksmash32 boards,
+ * FILTER_OE is the Amiga OE directly and PB15 was FLASH_RB, so nothing
+ * drives FILTER_OE in a standalone board.
+ *
+ *                     Gate  Bypass  Older
+ *   OE=0 CE=0 KBRST=1   0     0       1
+ *   OE=0 CE=0 KBRST=0   1     0       1
+ *   OE=0 CE=1 KBRST=1   1     0       1    (Kicksmash16 only)
+ *   OE=1 CE=0 KBRST=1   1     1       1
+ */
 static void
 test_new_style_socket_oe(void)
 {
-    uint16_t got;
-    /*
-     * Determine if this is a new style board
-     * Set OR gate inputs low. FILTERED_OE should be low.
-     */
-    gpio_setv(GPIOB, GPIO15, 0);  // SOCKET_OE
-    gpio_setmode(GPIOB, GPIO15, GPIO_SETMODE_OUTPUT_PPULL_2);
+    uint got_low;
+    uint got_kbrst;
+    uint got_ce;
+    uint got_oe;
+
+    config.flags &= ~CF_OE_GATE;
+
+    gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);  // FILTER_OE weak pull-up
+    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 0);
+    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_OUTPUT_PPULL_2);
     gpio_setv(KBRST_PORT, KBRST_PIN, 1);  // KBRST is inverted into OR gate
     gpio_setmode(KBRST_PORT, KBRST_PIN, GPIO_SETMODE_OUTPUT_PPULL_2);
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_OUTPUT_PPULL_2);
-    timer_delay_msec(1);
-    got = gpio_get(SOCKET_OE_PORT, SOCKET_OE_PIN);
-    if (got != 0)
-        goto restore_state;  // Not new style
+    if (board_is_ks16) {
+        gpio_setv(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN, 0);
+        gpio_setmode(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN,
+                     GPIO_SETMODE_OUTPUT_PPULL_2);
+    }
 
-    /* Low when pulling high -- possibly new style */
+    got_low   = oe_gate_read(0, 0, 1);
+    got_kbrst = oe_gate_read(0, 0, 0);
+    got_ce    = board_is_ks16 ? oe_gate_read(0, 1, 1) : got_kbrst;
+    got_oe    = oe_gate_read(1, 0, 1);
 
-    /* Set SOCKET_OE high and pull FILTERED_OE low */
-    gpio_setv(GPIOB, GPIO15, 1);  // SOCKET_OE
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 0);  // FILTERED_OE
-    gpio_setv(KBRST_PORT, KBRST_PIN, 1);
-    timer_delay_msec(1);
-    got = gpio_get(SOCKET_OE_PORT, SOCKET_OE_PIN);
-    if (got == 0)
-        goto restore_state;  // Not new style
+    if (!got_low && got_kbrst && got_ce && got_oe) {
+        config.flags |= CF_OE_GATE;
+        printf("New style OE\n");
+    } else if (!got_low && !got_kbrst && !got_ce && got_oe) {
+        printf("OE gate bypass\n");
+    } else if (board_is_ks16 || !got_low) {
+        printf("OE gate unexpected: LOW=%u KBRST=%u CE=%u OE=%u\n",
+               got_low, got_kbrst, got_ce, got_oe);
+    }
 
-    /* High when pulling low -- must be new style */
-    config.flags |= CF_OE_GATE;
-    printf("New style OE\n");
-
-restore_state:
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
+    /* Restore state */
     gpio_setv(KBRST_PORT, KBRST_PIN, 0);
     gpio_setmode(KBRST_PORT, KBRST_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
-    gpio_setv(GPIOB, GPIO15, 1);  // External SOCKET_OE or FLASH_RB
-    gpio_setmode(GPIOB, GPIO15, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    if (board_is_ks16) {
+        gpio_setmode(KS16_SOCKET_CE_PORT, KS16_SOCKET_CE_PIN,
+                     GPIO_SETMODE_INPUT);
+    }
+
+    /* On older boards, SOCKET_OE_PIN was FLASH_RB */
+    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
+    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 }
 
 /*
@@ -904,9 +1173,9 @@ pin_tests(uint verbose, uint force)
      */
     ee_disable();
 
-    /* Make SOCKET_OE an input pull-up */
-    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
-    gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
+    /* Make FILTER_OE an input pull-up */
+    gpio_setv(FILTER_OE_PORT, FILTER_OE_PIN, 1);
+    gpio_setmode(FILTER_OE_PORT, FILTER_OE_PIN, GPIO_SETMODE_INPUT_PULLUPDOWN);
 
     /* Set alternate A13 | A14 | A15 to be input */
     gpio_setmode(SOCKET_A13_PORT, GPIO1 | GPIO2 | GPIO3, GPIO_SETMODE_INPUT);
@@ -942,20 +1211,18 @@ pin_tests(uint verbose, uint force)
         const char *checkname;
 
         /* Set all pins as input pull-up or pull-down */
-        for (cur = 0; cur < ARRAY_SIZE(pin_config) + 32 + 20; cur++) {
+        for (cur = 0; cur < pin_count(); cur++) {
             curname = pin_config_get(cur, &curport, &curpin, buf0);
             gpio_setmode(curport, curpin, GPIO_SETMODE_INPUT_PULLUPDOWN);
-            if ((pass == 0) &&
-                (((curport == FLASH_OE_PORT) && (curpin == FLASH_OE_PIN)) ||
-                 ((curport == SOCKET_OE_PORT) && (curpin == SOCKET_OE_PIN))))
-                continue;  // Don't set FLASH_OE or SOCKET_OE low
+            if ((pass == 0) && PIN_IS_OE(curport, curpin))
+                continue;  // Don't set FLASH_OE or FILTER_OE low
             gpio_setv(curport, curpin, !pass);
         }
 
         usb_poll();
 
         /* Verify pins made it to the expected state */
-        for (cur = 0; cur < ARRAY_SIZE(pin_config) + 32 + 20; cur++) {
+        for (cur = 0; cur < pin_count(); cur++) {
             curname = pin_config_get(cur, &curport, &curpin, buf0);
             state = !!gpio_get(curport, curpin);
             if (cur < ARRAY_SIZE(pin_config)) {
@@ -980,23 +1247,17 @@ pin_tests(uint verbose, uint force)
                     continue;
                 }
             }
-            if (config.flags & CF_OE_GATE) {
+            if ((config.flags & CF_OE_GATE) && PIN_IS_OE(curport, curpin)) {
                 /*
-                 * FLASH_OE and SOCKET_OE follow OR gate inputs,
+                 * FLASH_OE and FILTER_OE follow OR gate inputs,
                  * so don't bother checking these.
                  */
-                 if (((curport == SOCKET_OE_PORT) &&
-                      (curpin == SOCKET_OE_PIN)) ||
-                     ((curport == FLASH_OE_PORT) &&
-                      (curpin == FLASH_OE_PIN))) {
-                    continue;
-                }
+                continue;
             }
             if ((pass == 1) &&
                 (((cur >= ARRAY_SIZE(pin_config)) &&
-                  (cur < ARRAY_SIZE(pin_config) + 32)) ||
-                 ((curport == SOCKET_D31_PORT) &&
-                  (curpin == SOCKET_D31_PIN)))) {
+                  (cur < ARRAY_SIZE(pin_config) + pin_data_count())) ||
+                 (!board_is_ks16 && PIN_IS(curport, curpin, SOCKET_D31)))) {
                 /* Don't bother checking data pins when they are driven */
                 continue;
             }
@@ -1011,11 +1272,11 @@ pin_tests(uint verbose, uint force)
         }
 
         timer_delay_usec(1);
-        for (cur = 0; cur < ARRAY_SIZE(pin_config) + 32 + 20; cur++) {
+        for (cur = 0; cur < pin_count(); cur++) {
             curname = pin_config_get(cur, &curport, &curpin, buf0);
-            if ((curport == FLASH_A18_PORT) && (curpin == FLASH_A18_PIN)) {
+            if (PIN_IS(curport, curpin, FLASH_A18)) {
                 /*
-                 * I don't know why this is necessary. SOCKET_OE=1 briefly
+                 * I don't know why this is necessary. FILTER_OE=1 briefly
                  * when FLASH_A18=1 otherwise.
                  */
                 timer_delay_usec(1);
@@ -1028,9 +1289,9 @@ pin_tests(uint verbose, uint force)
             gpio_setmode(curport, curpin, GPIO_SETMODE_OUTPUT_PPULL_2);
 
 #if 1
-            if ((curport == FLASH_OE_PORT) && (curpin == FLASH_OE_PIN)) {
+            if (PIN_IS(curport, curpin, FLASH_OE)) {
                 if (config.flags & CF_OE_GATE) {
-                    gpio_setv(GPIOB, GPIO15, 1);  // External SOCKET_OE = high
+                    gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
                 }
                 timer_delay_msec(100);
             }
@@ -1039,7 +1300,7 @@ pin_tests(uint verbose, uint force)
 #endif
 
             /* Check other pins for wrong state */
-            for (check = 0; check < ARRAY_SIZE(pin_config) + 32 + 20; check++) {
+            for (check = 0; check < pin_count(); check++) {
                 if (check == cur)
                     continue;
 
@@ -1055,84 +1316,43 @@ pin_tests(uint verbose, uint force)
                             continue;
                         }
                     }
+                    if (pins_are_linked(curport, curpin,
+                                        checkport, checkpin)) {
+                        /* Pins are connected by a resistor */
+                        continue;
+                    }
                     if ((pass == 0) &&
-                        (curport == FLASH_RP_PORT) &&
-                        (curpin == FLASH_RP_PIN) &&
-                        (checkport == FLASH_RB_PORT) &&
-                        (checkpin == FLASH_RB_PIN)) {
-                        /*
-                         * Okay to ignore
-                         * FLASH_RP=0 causes FLASH_RB=0
-                         */
-                        continue;
-                    }
-                    if (((curport == FLASH_OE_PORT) &&
-                         (curpin == FLASH_OE_PIN) &&
-                         (checkport == SOCKET_OE_PORT) &&
-                         (checkpin == SOCKET_OE_PIN)) ||
-                        ((curport == SOCKET_OE_PORT) &&
-                         (curpin == SOCKET_OE_PIN) &&
-                         (checkport == FLASH_OE_PORT) &&
-                         (checkpin == FLASH_OE_PIN))) {
-                        /* FLASH_OE and SOCKET_OE connected by resistor */
-                        continue;
-                    }
-                    if (((curport == FLASH_A18_PORT) &&
-                         (curpin == FLASH_A18_PIN) &&
-                         (checkport == SOCKET_A16_PORT) &&
-                         (checkpin == SOCKET_A18_PIN)) ||
-                        ((curport == SOCKET_A16_PORT) &&
-                         (curpin == SOCKET_A18_PIN) &&
-                         (checkport == FLASH_A18_PORT) &&
-                         (checkpin == FLASH_A18_PIN))) {
-                        /* FLASH_A18 and SOCKET_A18 connected by resistor */
-                        continue;
-                    }
-                    if (((curport == FLASH_A19_PORT) &&
-                         (curpin == FLASH_A19_PIN) &&
-                         (checkport == SOCKET_A16_PORT) &&
-                         (checkpin == SOCKET_A19_PIN)) ||
-                        ((curport == SOCKET_A16_PORT) &&
-                         (curpin == SOCKET_A19_PIN) &&
-                         (checkport == FLASH_A19_PORT) &&
-                         (checkpin == FLASH_A19_PIN))) {
-                        /* FLASH_A19 and SOCKET_A19 connected by resistor */
+                        PIN_IS(curport, curpin, FLASH_RP) &&
+                        PIN_IS(checkport, checkpin, FLASH_RB)) {
+                        /* FLASH_RP=0 causes FLASH_RB=0 */
                         continue;
                     }
                     if ((pass == 1) &&
-                        (curport == FLASH_RP_PORT) &&
-                        (curpin == FLASH_RP_PIN) &&
+                        PIN_IS(curport, curpin, FLASH_RP) &&
                         ((checkport == FLASH_D0_PORT) ||
                          (checkport == FLASH_D16_PORT))) {
                         /* FLASH_RP=1 drives data pins */
                         continue;
                     }
                     if ((pass == 0) &&
-                        (curport == FLASH_WE_PORT) &&
-                        (curpin == FLASH_WE_PIN) &&
-                        (((checkport == FLASH_OE_PORT) &&
-                          (checkpin == FLASH_OE_PIN)) ||
-                         ((checkport == SOCKET_OE_PORT) &&
-                          (checkpin == SOCKET_OE_PIN)))) {
+                        PIN_IS(curport, curpin, FLASH_WE) &&
+                        PIN_IS_OE(checkport, checkpin)) {
                         /*
                          * FLASH_WE causes flash to drive FLASH_OE,
-                         * which is connected to SOCKET_OE
+                         * which is connected to FILTER_OE
                          */
                         continue;
                     }
                     if ((pass == 1) &&
-                        (curport == FLASH_OEWE_PORT) &&
-                        (curpin == FLASH_OEWE_PIN) &&
-                        (checkport == SOCKET_OE_PORT) &&
-                        (checkpin == SOCKET_OE_PIN)) {
+                        PIN_IS(curport, curpin, FLASH_OEWE) &&
+                        PIN_IS(checkport, checkpin, FILTER_OE)) {
                         /*
                          * FLASH_OEWE high enables MOSFET which can allow
                          * FLASH_WE (pulled high by LED) to strongly pull
-                         * SOCKET_OE high.
+                         * FILTER_OE high.
                          */
                         continue;
                     }
-
                     if (((checkport == FLASH_D0_PORT) ||
                          (checkport == FLASH_D16_PORT)) &&
                         (gpio_get(FLASH_OE_PORT, FLASH_OE_PIN) == 0)) {
@@ -1141,39 +1361,26 @@ pin_tests(uint verbose, uint force)
                          */
                         continue;
                     }
-                    if ((checkport == SOCKET_D31_PORT) &&
-                        (checkpin == SOCKET_D31_PIN) &&
-                        ((gpio_get(SOCKET_OE_PORT, SOCKET_OE_PIN) == 0) ||
-                         ((curport == SOCKET_OE_PORT) &&
-                          (curpin == SOCKET_OE_PIN)))) {
+                    if (!board_is_ks16 &&
+                        PIN_IS(checkport, checkpin, SOCKET_D31) &&
+                        ((gpio_get(FILTER_OE_PORT, FILTER_OE_PIN) == 0) ||
+                         PIN_IS(curport, curpin, FILTER_OE) ||
+                         PIN_IS(curport, curpin, FLASH_D31))) {
                         /*
-                         * SOCKET_OE will cause buffers to drive SOCKET_D31
-                         * Transition of SOCKET_OE could also mean
-                         * indeterminate SOCKET_D31.
+                         * FILTER_OE will cause buffers to drive SOCKET_D31
+                         * Transition of FILTER_OE could also mean
+                         * indeterminate SOCKET_D31. FLASH_D31 can affect
+                         * SOCKET_D31 if FILTER_OE=0.
                          */
                         continue;
                     }
-
-                    if ((curport == FLASH_D31_PORT) &&
-                        (curpin == FLASH_D31_PIN) &&
-                        (checkport == SOCKET_D31_PORT) &&
-                        (checkpin == SOCKET_D31_PIN)) {
+                    if ((config.flags & CF_OE_GATE) &&
+                        PIN_IS_OE(checkport, checkpin)) {
                         /*
-                         * FLASH_D31 can affect SOCKET_D31 if SOCKET_OE=0
-                         */
-                        continue;
-                    }
-                    if (config.flags & CF_OE_GATE) {
-                        /*
-                         * FLASH_OE and SOCKET_OE follow OR gate inputs,
+                         * FLASH_OE and FILTER_OE follow OR gate inputs,
                          * so don't bother checking these.
                          */
-                         if (((checkport == SOCKET_OE_PORT) &&
-                              (checkpin == SOCKET_OE_PIN)) ||
-                             ((checkport == FLASH_OE_PORT) &&
-                              (checkpin == FLASH_OE_PIN))) {
-                            continue;
-                        }
+                        continue;
                     }
 
                     if (fail++ == 0)
@@ -1205,7 +1412,7 @@ pin_tests(uint verbose, uint force)
         return (RC_FAILURE);
 
     /* Restore all pins to input pull-up/pull-down and final state */
-    for (cur = 0; cur < ARRAY_SIZE(pin_config) + 32 + 20; cur++) {
+    for (cur = 0; cur < pin_count(); cur++) {
         uint final = FS_PD;  // default to pull-down
         uint mode = GPIO_SETMODE_INPUT_PULLUPDOWN;
         curname = pin_config_get(cur, &curport, &curpin, buf0);

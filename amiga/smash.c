@@ -457,7 +457,7 @@ smash_time(void)
 static const char * const board_states[] = {
     "Alert", "Standalone", "Off", "In_Reset",
     "No_KBRST", "No_A17", "No_A18", "No_A19",
-    "No_Flash0", "No_Flash1", "Bad_Flash",
+    "No_Flash0", "No_Flash1", "Bad_Flash", "No_A20",
 };
 
 static uint
@@ -490,6 +490,11 @@ smash_identify(void)
         printf("  USB %08x  Size %u  Serial \"%.*s\"  Name \"%.*s\"\n",
                id.si_usbid, (int) id.si_size, (int) sizeof (id.si_serial),
                id.si_serial, (int) sizeof (id.si_name), id.si_name);
+        printf("  Board: %s",
+               (id.si_board == KS_BOARD_KS32) ? "Kicksmash32" :
+               (id.si_board == KS_BOARD_KS16) ? "Kicksmash16" : "unknown");
+        if (id.si_board_rev != 0)
+            printf(" rev %u", id.si_board_rev);
         printf("  Mode: %s\n",
                (id.si_mode == 0) ? "32-bit" :
                (id.si_mode == 1) ? "16-bit" :
@@ -1948,6 +1953,7 @@ flash_read_mode(uint expect_rom_signature)
 int
 flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
 {
+    uint     is16 = 0;  // Flash is 16-bit
     uint32_t data[32];
     uint     pos;
     int      rc1;
@@ -2042,6 +2048,7 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         } else {
             /* flash is 16-bit */
             flash_mode = 16;
+            is16 = 1;
             device = data[0] & 0xffff;
             cb = get_chip_block_info(device);
             if ((cb->cb_chipid == 0) ||  // Unknown chip
@@ -2070,8 +2077,17 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
                 dump_memory(data, sizeof (data) / 2, DUMP_VALUE_UNASSIGNED);
         }
     }
-    *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
-    *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    if (is16) {
+        /*
+         * 16-bit flash: each 32-bit read holds two consecutive flash
+         * words, so data[0] is the manufacturer (high) and device (low).
+         */
+        *dev1 = data[0];
+        *dev2 = 0;
+    } else {
+        *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
+        *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    }
 
     return (rc1 ? rc1 : rc2);
 }

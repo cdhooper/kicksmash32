@@ -2268,22 +2268,50 @@ execute_swapmode(uint8_t *buf, uint len, uint dir)
             }
             break;
         case SWAPMODE_16:
+            /*
+             * 16-bit flash (Kicksmash16 or Kicksmash32 in 16-bit mode)
+             * is programmed and read as little-endian 16-bit words, so
+             * the Amiga's big-endian 0x1114 at offset 0 is stored as
+             * bytes 14 11 f9 4e == 1032.
+             */
             if (dir == SWAP_TO_ROM) {
                 /* Need bytes in order: 14 11 f9 4e == 1032 */
-                if (byteorder == 1032)
+                if (byteorder == 1032) {
+                    if (printed)
+                        printf("No swap, ");
                     break;  // Already in desired order
+                }
                 if (byteorder == 0123) {
+                    printf("Swapping 1032, ");
+                    goto swap_1032;  // Swap odd/even bytes
+                }
+                if (byteorder == 2301) {
+                    printf("Swapping 3210, ");
+                    goto swap_3210;  // Swap bytes in 32-bit longs
+                }
+                if (byteorder == 3210) {
                     printf("Swapping 2301, ");
                     goto swap_2301;  // Swap adjacent 16-bit words
                 }
             }
             if (dir == SWAP_FROM_ROM) {
-                /* Need bytes in order: 11 14 4e f9 == 3210 */
-                if (byteorder == 0123)
+                /* Need bytes in order: 11 14 4e f9 == 0123 */
+                if (byteorder == 0123) {
+                    if (printed)
+                        printf("No swap, ");
                     break;  // Already in desired order
-                if (byteorder == 2301) {
+                }
+                if (byteorder == 1032) {
                     printf("Swapping 1032, ");
                     goto swap_1032;  // Swap odd/even bytes
+                }
+                if (byteorder == 2301) {
+                    printf("Swapping 2301, ");
+                    goto swap_2301;  // Swap adjacent 16-bit words
+                }
+                if (byteorder == 3210) {
+                    printf("Swapping 3210, ");
+                    goto swap_3210;  // Swap bytes in 32-bit longs
                 }
             }
             goto unrecognized;
@@ -2516,6 +2544,78 @@ kickstart_release(uint version, uint revision)
 }
 
 /*
+ * eeprom_erase_id_check() verifies that every flash part which will be
+ *                         affected by an erase has been identified.
+ *
+ * "prom id" reports either one part ("<id> <name>") or two parts
+ * ("<id1> <id2> <name1> <name2>"). In 32-bit mode, the two parts are
+ * interleaved, so every erase affects both. Kicksmash16 runs in 16-bit
+ * mode and also reports two parts, but the first holds the low 2 MB
+ * and the second holds the high 2 MB, so only the part(s) holding the
+ * erase range need to be known.
+ *
+ * @param  [in]  id_output - Output from the "prom id" command.
+ * @param  [in]  addr      - Erase starting address or ADDR_NOT_SPECIFIED
+ *                           for chip erase.
+ * @param  [in]  len       - Erase length or EEPROM_SIZE_NOT_SPECIFIED
+ *                           for a single sector.
+ * @return       0 - The affected part(s) are known.
+ * @return       1 - An affected part is unknown.
+ */
+static int
+eeprom_erase_id_check(const char *id_output, uint addr, uint len)
+{
+    char     name[2][32];
+    uint32_t id[2];
+    uint     need[2] = { 1, 1 };
+    uint     part;
+    uint     parts;
+    char    *ptr;
+    char     buf[160];
+
+    /* Trim "CMD>" prompt and line endings for display */
+    strncpy(buf, id_output, sizeof (buf) - 1);
+    buf[sizeof (buf) - 1] = '\0';
+    if ((ptr = strstr(buf, "CMD>")) != NULL)
+        *ptr = '\0';
+    for (ptr = buf + strlen(buf); (ptr > buf) && isspace(ptr[-1]); )
+        *(--ptr) = '\0';
+
+    if (sscanf(buf, "%x %x %31s %31s",
+               &id[0], &id[1], name[0], name[1]) == 4) {
+        parts = 2;
+        if ((kicksmash_mode == KICKSMASH_MODE_16) ||
+            (kicksmash_mode == KICKSMASH_MODE_16HI)) {
+            /* Kicksmash16: each part holds half of the flash */
+            uint half = EEPROM_SIZE_DEFAULT / 2;
+            if (addr != ADDR_NOT_SPECIFIED) {
+                uint last = addr;
+                if ((len != EEPROM_SIZE_NOT_SPECIFIED) && (len != 0))
+                    last = addr + len - 1;
+                need[0] = (addr < half);
+                need[1] = (last >= half);
+            }
+        }
+    } else if (sscanf(buf, "%x %31s", &id[0], name[0]) == 2) {
+        parts = 1;
+    } else {
+        printf("Device ID failed: %s\n", buf);
+        return (1);
+    }
+
+    for (part = 0; part < parts; part++) {
+        if (need[part] && (strcasecmp(name[part], "Unknown") == 0)) {
+            printf("Device ID failed: %s\n", buf);
+            if (parts > 1)
+                printf("Flash part %u (%08x) is not recognized\n",
+                       part + 1, id[part]);
+            return (1);
+        }
+    }
+    return (0);
+}
+
+/*
  * eeprom_erase() sends a command to the programmer to erase a sector,
  *                a range of sectors, or the entire EEPROM.
  *
@@ -2554,12 +2654,12 @@ eeprom_erase(uint bank, uint addr, uint len)
         printf("Device ID timeout\n");
         return (1);
     }
-    if (strcasestr(cmd_output, "Unknown") != NULL) {
-        if (rxcount < sizeof (cmd_output))
-            cmd_output[rxcount] = '\0';  // Eliminate "CMD>" prompt at end
-        printf("Device ID failed: %s\n", cmd_output);
+    if (rxcount < sizeof (cmd_output))
+        cmd_output[rxcount] = '\0';
+    else
+        cmd_output[sizeof (cmd_output) - 1] = '\0';
+    if (eeprom_erase_id_check(cmd_output, addr, len))
         return (1);
-    }
 
     if (addr == ADDR_NOT_SPECIFIED) {
         /* Chip erase */
@@ -4846,7 +4946,7 @@ send_ks_cmd(uint cmd, void *txbuf, uint txlen, void *rxbuf, uint rxmax,
 static const char * const board_states[] = {
     "Alert", "Standalone", "Off", "In_Reset",
     "No_KBRST", "No_A17", "No_A18", "No_A19",
-    "No_Flash0", "No_Flash1", "Bad_Flash",
+    "No_Flash0", "No_Flash1", "Bad_Flash", "No_A20",
 };
 
 static void
@@ -4897,6 +4997,11 @@ show_ks_inquiry(void)
            SWAP32(id.si_usbid), SWAP32(id.si_size),
            (int) sizeof (id.si_serial), id.si_serial,
            (int) sizeof (id.si_name), id.si_name);
+    printf("  Board: %s",
+           (id.si_board == KS_BOARD_KS32) ? "Kicksmash32" :
+           (id.si_board == KS_BOARD_KS16) ? "Kicksmash16" : "unknown");
+    if (id.si_board_rev != 0)
+        printf(" rev %u", id.si_board_rev);
     printf("  Mode: %s\n",
            (id.si_mode == 0) ? "32-bit" :
            (id.si_mode == 1) ? "16-bit" :

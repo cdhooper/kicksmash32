@@ -463,12 +463,22 @@ smash_identify(void)
                id.si_ks_time[0], id.si_ks_time[1], id.si_ks_time[2]);
         printf("  USB %08x  Serial \"%s\"  Name \"%s\"\n",
                (uint) id.si_usbid, id.si_serial, id.si_name);
-        printf("  Mode: %s\n",
+        printf("  Board: %s",
+               (id.si_board == KS_BOARD_KS32) ? "Kicksmash32" :
+               (id.si_board == KS_BOARD_KS16) ? "Kicksmash16" : "unknown");
+        if (id.si_board_rev != 0)
+            printf(" rev %u", id.si_board_rev);
+        printf("  Mode: %s",
                (id.si_mode == 0) ? "32-bit" :
                (id.si_mode == 1) ? "16-bit" :
                (id.si_mode == 2) ? "16-bit high" :
                (id.si_mode == 3) ? "auto" :
                (id.si_mode == 4) ? "32-bit swap" : "unknown");
+        if (ee_mode == EE_MODE_16_LOW)
+            printf("  Socket: H1 (D0-D15)");
+        else if (ee_mode == EE_MODE_16_HIGH)
+            printf("  Socket: H2 (D16-D31)");
+        printf("\n");
     }
 
     usecs = smash_time();
@@ -1274,7 +1284,7 @@ smash_test_flash_id(void)
         printf("Failed to identify device 1 (%08x)", (uint) dev1_first);
         rc = MSG_STATUS_BAD_DATA;
     }
-    if (strcmp(id2, "Unknown") == 0) {
+    if ((mode != 16) && (strcmp(id2, "Unknown") == 0)) {
         printf("Failed to identify device 2 (%08x)", (uint) dev2_first);
         rc = MSG_STATUS_BAD_DATA;
     }
@@ -1331,7 +1341,11 @@ test_flash_id_fail:
     if (rc == 0) {
         if (flag_quiet)
             return (rc);
-        printf("PASS  %08x %08x %u-bit\n", (uint) dev1, (uint) dev2, mode);
+        if (mode == 16)
+            printf("PASS  %08x %s 16-bit\n", (uint) dev1, id1);
+        else
+            printf("PASS  %08x %08x %u-bit\n", (uint) dev1, (uint) dev2,
+                   mode);
     } else {
         printf(" at read %u\n", count);
         show_test_state("Flash ID", rc);
@@ -1757,10 +1771,11 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
         timer_delay_usec(2);
 
     for (pos = 0; pos < num_addr; pos++) {
-        uint32_t val;
+        uint32_t val = 0;
+        uint32_t allset = ee_mode_is_16bit() ? 0xffff : 0xffffffff;
         addr = addrs[pos] & 0x1ffff;
         (void) ee_read(addr, &val, 1); // Generate address on the bus
-        if ((pos == 0) && (val == 0xffffffff)) {
+        if ((pos == 0) && (val == allset)) {
             if (retry++ > 5) {
                 rc = 7;  // RC_TIMEOUT
                 goto flash_cmd_cleanup;
@@ -1924,6 +1939,7 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
 
     *dev1 = 0;
     *dev2 = 0;
+    memset(data, 0, sizeof (data));  // 16-bit reads fill only low halves
 
     /*
      * XXX: This code needs to be revised for 16-bit machines so that
@@ -1969,6 +1985,33 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         uint16_t device;
         const chip_blocks_t *cb;
 
+        if (ee_mode_is_16bit()) {
+            /*
+             * 16-bit Kicksmash (such as Kicksmash16): one 16-bit word
+             * per read. Autoselect data repeats every 4 words:
+             * manufacturer, device, block protect, reserved.
+             */
+            flash_mode = 16;
+            device = (uint16_t) data[1];
+            cb = get_chip_block_info(device);
+            if ((data[0x0] == 0x0000) || (data[0x0] == 0xffff) ||
+                (cb->cb_chipid == 0) ||  // Unknown chip
+                (data[0x4] != data[0x0]) || (data[0x5] != data[0x1]) ||
+                (data[0x8] != data[0x0]) || (data[0x9] != data[0x1]) ||
+                (data[0xc] != data[0x0]) || (data[0xd] != data[0x1])) {
+                printf("Unexpected ID values from flash\n");
+                for (pos = 0; pos < 0xe; pos++)
+                    printf(" %04x", (uint) data[pos]);
+                printf("\n");
+                rc1 = 1;
+            }
+            if (mode != NULL)
+                *mode = flash_mode;
+            smash_cmd_shift = 1;
+            *dev1 = (data[0] << 16) | (uint16_t) data[1];
+            *dev2 = 0;
+            return (rc1 ? rc1 : rc2);
+        }
         if ((data[0x0] != 0x00000000) && (data[0x0] != 0xffffffff) &&
             (data[0x1] != 0x00000000) && (data[0x1] != 0xffffffff) &&
             (data[0x2] == 0x00000000) &&
@@ -2549,10 +2592,35 @@ unrecognized:
     }
 }
 
+/*
+ * flash_word_shift
+ * ----------------
+ * Returns the log2 of the number of bytes in one flash data word, as seen
+ * by the tester: 1 for a 16-bit Kicksmash (such as Kicksmash16) and 2 for
+ * a 32-bit Kicksmash.
+ */
+static uint
+flash_word_shift(void)
+{
+    return (ee_mode_is_16bit() ? 1 : 2);
+}
+
+/*
+ * flash_erased_value
+ * ------------------
+ * Returns the value of an erased flash data word.
+ */
+static uint32_t
+flash_erased_value(void)
+{
+    return (ee_mode_is_16bit() ? 0xffff : 0xffffffff);
+}
+
 uint
 read_from_flash(uint bank, uint addr, void *buf, uint len)
 {
     uint rc;
+    uint shift = flash_word_shift();
 
     if (smash_bank_temp != bank) {
 //      printf(" BT=%x ", bank);
@@ -2565,7 +2633,28 @@ read_from_flash(uint bank, uint addr, void *buf, uint len)
     } else {
         rc = RC_SUCCESS;
     }
-    (void) ee_read(addr >> 2, buf, len >> 2);
+    while (len > 0) {
+        uint wsize = 1 << shift;           // Bytes per flash data word
+        uint off   = addr & (wsize - 1);   // Byte offset within flash word
+        uint xlen;
+
+        if ((off == 0) && (len >= wsize)) {
+            /* Whole flash words */
+            xlen = len & ~(wsize - 1);
+            (void) ee_read(addr >> shift, buf, xlen >> shift);
+        } else {
+            /* Partial flash word at start or end */
+            uint32_t tmp = 0;
+            xlen = wsize - off;
+            if (xlen > len)
+                xlen = len;
+            (void) ee_read(addr >> shift, &tmp, 1);
+            memcpy(buf, (uint8_t *) &tmp + off, xlen);
+        }
+        buf   = (uint8_t *) buf + xlen;
+        addr += xlen;
+        len  -= xlen;
+    }
 
     return (rc);
 }
@@ -2573,18 +2662,19 @@ read_from_flash(uint bank, uint addr, void *buf, uint len)
 static int
 wait_for_flash_done(uint bank, uint addr, uint erase_mode, uint32_t expected)
 {
-    uint32_t status;
+    uint32_t status = 0;   // 16-bit reads only fill the low half
     uint32_t cstatus = 0;
-    uint32_t lstatus;
+    uint32_t lstatus = 0;
+    uint     shift = flash_word_shift();
     uint     spins = erase_mode ? 1000000 : 50000; // 1 sec or 50ms
     uint     spin_count = 0;
     int      same_count = 0;
     int      see_fail_count = 0;
 
     timer_delay_usec(2);
-    (void) ee_read(addr >> 2, &lstatus, 1);
+    (void) ee_read(addr >> shift, &lstatus, 1);
     while (spin_count < spins) {
-        (void) ee_read(addr >> 2, &status, 1);
+        (void) ee_read(addr >> shift, &status, 1);
 
         cstatus = status;
         /* Filter out checking of status which is already done */
@@ -2636,9 +2726,11 @@ write_to_flash(uint bank, uint addr, void *buf, uint len)
     uint cmd_tries = 0;
     uint write_tries = 0;
     uint8_t *xbuf = buf;
-    uint32_t data;
+    uint32_t data = 0;     // 16-bit reads only fill the low half
     uint32_t wdata = 0;
     uint32_t swdata;
+    uint     shift = flash_word_shift();
+    uint     wsize = 1 << shift;  // Bytes per flash data word
 
     /* Switch to flash bank to be programmed */
     if (smash_bank_temp != bank) {
@@ -2655,35 +2747,38 @@ write_to_flash(uint bank, uint addr, void *buf, uint len)
 
     /* Write flash data */
     while (len > 0) {
-        xlen = len;
-        if (xlen > 4)
-            xlen = 4;
+        uint off = addr & (wsize - 1);  // Byte offset within flash word
 
-        if (xlen > 2) {
-            wdata  = *ADDR32(xbuf);
-            swdata = SWAP32(wdata);
-        } else if (xlen > 1) {
-            wdata  = *ADDR16(xbuf);
-            swdata = SWAP16(wdata);
-        } else {
-            wdata  = *ADDR8(xbuf);
-            swdata = wdata;
-        }
+        xlen = wsize - off;
+        if (xlen > len)
+            xlen = len;
 
         /*
-         * A typical Kickstart ROM has 0xffffffff values. This can
-         * improve flash write performance by about 4%.
+         * Kicksmash only accepts whole flash words (4 bytes for 32-bit,
+         * 2 bytes for 16-bit). Partial words are filled in with the
+         * current flash contents, which programming leaves unchanged.
+         *
+         * A typical Kickstart ROM has 0xffffffff values. Skipping
+         * writes of values already present can improve flash write
+         * performance by about 4%.
          */
-        (void) ee_read(addr >> 2, &data, 1);
+        (void) ee_read(addr >> shift, &data, 1);
+        wdata = data;
+        memcpy((uint8_t *) &wdata + off, xbuf, xlen);
         if (wdata == data)
             goto skip_write;  // Destination already has value
 
-        rc = flash_cmd_core(KS_CMD_FLASH_WRITE, &swdata, xlen);
+        if (wsize == 4)
+            swdata = SWAP32(wdata);
+        else
+            swdata = SWAP16(wdata);
+
+        rc = flash_cmd_core(KS_CMD_FLASH_WRITE, &swdata, wsize);
         if (rc != 0) {
             uint count;
             printf("Flash write KS error: %s\n", smash_err(rc));
             for (count = 0; count < 10; count++) {
-                (void) ee_read(addr >> 2, &data, 1); // Generate addr for write
+                (void) ee_read(addr >> shift, &data, 1); // Generate address
                 timer_delay_usec(10);
             }
             flash_read_mode(0);
@@ -2694,8 +2789,8 @@ write_to_flash(uint bank, uint addr, void *buf, uint len)
         cmd_tries = 0;
 
         timer_delay_usec(50);
-        (void) ee_read(addr >> 2, &data, 1); // Generate addr for write
-        (void) ee_read(addr >> 2, &data, 1); // Generate addr for write
+        (void) ee_read(addr >> shift, &data, 1); // Generate addr for write
+        (void) ee_read(addr >> shift, &data, 1); // Generate addr for write
         rc = wait_for_flash_done(bank, addr, 0, wdata);
         if (rc != 0) {
             printf("Flash wait error: %s\n", smash_err(rc));
@@ -2706,7 +2801,7 @@ write_to_flash(uint bank, uint addr, void *buf, uint len)
                  */
                 flash_read_mode(1);  // Force "try hard"
                 timer_delay_usec(10);
-                (void) ee_read(addr >> 2, &data, 1);  // Fetch current
+                (void) ee_read(addr >> shift, &data, 1);  // Fetch current
                 if ((wdata & data) == wdata) {
                     continue;  // Retry
                 }
@@ -2728,15 +2823,15 @@ write_to_flash(uint bank, uint addr, void *buf, uint len)
         if (flag_conservative_mode) {
             int count;
             for (count = 0; count < 2; count++) {
-                (void) ee_read(addr >> 2, &data, 1);
+                (void) ee_read(addr >> shift, &data, 1);
                 if (data != wdata) {
                     rc = MSG_STATUS_MISMATCH;
                     break;
                 }
             }
             if (rc == MSG_STATUS_MISMATCH) {
-                uint fail_data;
-                (void) ee_read(addr >> 2, &fail_data, 1);
+                uint fail_data = 0;
+                (void) ee_read(addr >> shift, &fail_data, 1);
                 printf("\nWrite failure at bank %u %05x readback %08x != "
                        "srcdata %08x: %d\n",
                        bank, addr, fail_data, (uint) wdata, rc);
@@ -2785,6 +2880,7 @@ erase_flash_block(uint bank, uint addr)
     uint rc1;
     uint cmd_tries = 0;
     uint erase_tries = 0;
+    uint shift = flash_word_shift();
     uint32_t data;
 
     /* Switch to flash bank to be erased */
@@ -2804,15 +2900,15 @@ try_erase_again:
             break;
         uint count;
         for (count = 0; count < 10; count++) {
-            (void) ee_read(addr >> 2, &data, 1);  // Generate address for erase
+            (void) ee_read(addr >> shift, &data, 1);  // Generate address
             timer_delay_usec(5);
         }
         flash_read_mode(0);
     }
 
     if (rc == 0) {
-        (void) ee_read(addr >> 2, &data, 1);  // Generate address for erase
-        rc = wait_for_flash_done(bank, addr, 1, 0xffffffff);
+        (void) ee_read(addr >> shift, &data, 1);  // Generate address for erase
+        rc = wait_for_flash_done(bank, addr, 1, flash_erased_value());
         if (rc != 0) {
             if (erase_tries++ < 5) {
                 /*
@@ -2838,7 +2934,14 @@ static uint
 get_flash_bsize(const chip_blocks_t *cb, uint flash_addr)
 {
     uint flash_bsize = cb->cb_bsize << (10 + smash_cmd_shift);
-    uint flash_bnum  = flash_addr / flash_bsize;
+    uint flash_bnum;
+
+    /*
+     * Kicksmash16 has two flash chips, each 1M words, selected by A20.
+     * Block numbers (and the boot block) are relative to the chip.
+     */
+    flash_addr &= (1 << (20 + smash_cmd_shift)) - 1;
+    flash_bnum = flash_addr / flash_bsize;
     if (flag_debug) {
         printf("Erase at %x bnum=%x: flash_bsize=%x flash_bbnum=%x\n",
                flash_addr, flash_bnum, flash_bsize, cb->cb_bbnum);
@@ -2972,7 +3075,7 @@ erase_flash(uint bank, uint addr, uint len, uint l_flag_yes)
         return (MSG_STATUS_BAD_DATA);
     }
     if (mode == 32) {
-        cb2 = get_chip_block_info(flash_dev1);
+        cb2 = get_chip_block_info(flash_dev2);
         if (cb2 == NULL) {
             printf("Failed to determine erase block information for %08x\n",
                    (uint) flash_dev2);

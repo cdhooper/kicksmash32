@@ -418,22 +418,54 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
      * at a time.
      */
     {
-        uint replymin = (replybuf == NULL) ? 0 :
-                        (replymax < replylen) ? replymax : replylen;
-        for (pos = 0; pos < replyround + 4; pos += 2, word++) {
-            if (word & 1) {
-                val = (uint16_t) val32;
+        /*
+         * This loop runs with the CPU caches disabled, so keep its state
+         * in registers: use locals which do not have their address taken
+         * (val does, for the CRC), and separate loops for data, padding,
+         * and CRC rather than per-word tests of which part is being read.
+         */
+        uint      replymin = (replybuf == NULL) ? 0 :
+                             (replymax < replylen) ? replymax : replylen;
+        uint16_t *rbuf = replybuf;
+        uint32_t  v32  = val32;
+        uint      odd  = word & 1;  // Low 16 bits of v32 are next
+        uint16_t  v;
+
+        /* Reply data which fits in the caller's buffer */
+        for (pos = 0; pos < replymin; pos += 2) {
+            if (odd) {
+                v = (uint16_t) v32;
             } else {
-                val32 = *VADDR32(rom_base);
-                val = val32 >> 16;
+                v32 = *VADDR32(rom_base);
+                v = v32 >> 16;
             }
+            odd ^= 1;
 #ifdef SM_MSG_DEBUG
-            *(dptr++) = val;
+            *(dptr++) = v;
 #endif
-            if (pos < replymin)
-                *(replybuf++) = val;
-            else if (pos >= replyround)
-                replycrc = (replycrc << 16) | val;  // CRC
+            *(rbuf++) = v;
+        }
+
+        /* Discard data which doesn't fit, and padding to a 32-bit boundary */
+        for (; pos < replyround; pos += 2) {
+            if (!odd)
+                v32 = *VADDR32(rom_base);
+            odd ^= 1;
+        }
+
+        /* CRC high and low 16 bits */
+        for (pos = 0; pos < 2; pos++) {
+            if (odd) {
+                v = (uint16_t) v32;
+            } else {
+                v32 = *VADDR32(rom_base);
+                v = v32 >> 16;
+            }
+            odd ^= 1;
+#ifdef SM_MSG_DEBUG
+            *(dptr++) = v;
+#endif
+            replycrc = (replycrc << 16) | v;
         }
     }
 

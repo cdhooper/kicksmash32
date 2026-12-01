@@ -16,6 +16,7 @@ void check_board_standalone(void);
 uint pin_tests(uint verbose, uint force);
 
 extern uint8_t board_is_standalone;  // Board is not in Amiga
+extern uint8_t board_is_ks16;        // Board is a Kicksmash16
 extern uint8_t kbrst_in_amiga;       // KBRST is connected
 
 #endif /* __PIN_TESTS_H */

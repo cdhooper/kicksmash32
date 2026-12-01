@@ -29,6 +29,7 @@
 #include <libopencm3/stm32/timer.h>
 
 uint8_t  board_is_standalone = 0;
+static uint8_t ks_is_16bit   = 0;  // 16-bit Kicksmash (such as Kicksmash16)
 uint     smash_test_running  = 0;
 uint     smash_test_passes   = 5;
 
@@ -143,10 +144,100 @@ address_input(void)
     return (addr);
 }
 
+static uint pin_test_ks_data_addr_shorts(uint standalone);
+static void print_ctrl_pin_fail(const char *name, uint32_t port, uint16_t pin,
+                                uint want);
+
+/*
+ * pin_is_bank_select
+ * ------------------
+ * Returns true if the specified pin is a socket address line which might
+ * be driven by Kicksmash in normal operation (bank select). On Kicksmash32
+ * this is A17-A19. On a 16-bit Kicksmash (Kicksmash16), A17 is a required
+ * address input, so only A18 and A19 are bank select lines.
+ */
+static uint
+pin_is_bank_select(uint32_t port, uint16_t pin)
+{
+    if (port != SOCKET_A16_PORT)
+        return (0);
+    if ((pin == SOCKET_A18_PIN) || (pin == SOCKET_A19_PIN))
+        return (1);
+    if ((pin == SOCKET_A17_PIN) && !ks_is_16bit)
+        return (1);
+    return (0);
+}
+
+/*
+ * pin_standalone_tests
+ * --------------------
+ * Tests the tester's own socket pins when no Kicksmash is installed.
+ * Every data, address, and control pin should follow its internal
+ * pull-up and pull-down, and driving any one data or address pin
+ * should not affect any other pin.
+ */
 static uint
 pin_standalone_tests(uint verbose, uint force)
 {
-    return (1);
+    static const struct {
+        char     name[12];
+        uint32_t port;
+        uint16_t pin;
+    } ctrl_pins[] = {
+        { "SOCKET_OE",   SOCKET_OE_PORT,   SOCKET_OE_PIN },
+        { "SOCKET_CE",   SOCKET_CE_PORT,   SOCKET_CE_PIN },
+        { "SOCKET_BYTE", SOCKET_BYTE_PORT, SOCKET_BYTE_PIN },
+    };
+    uint errs = 0;
+    uint cur;
+    uint want;
+
+    /* Without power, Kicksmash socket pins have nothing else attached */
+    power_set(POWER_STATE_OFF);
+    timer_delay_msec(100);
+
+    /* Control pins should follow their pull-up and pull-down */
+    for (cur = 0; cur < ARRAY_SIZE(ctrl_pins); cur++) {
+        for (want = 0; want < 2; want++) {
+            gpio_setv(ctrl_pins[cur].port, ctrl_pins[cur].pin, want);
+            gpio_setmode(ctrl_pins[cur].port, ctrl_pins[cur].pin,
+                         GPIO_SETMODE_INPUT_PULLUPDOWN);
+            timer_delay_msec(1);
+            if (!!gpio_get(ctrl_pins[cur].port, ctrl_pins[cur].pin) != want) {
+                if (errs++ == 0)
+                    printf("FAIL pin standalone tests\n");
+                print_ctrl_pin_fail(ctrl_pins[cur].name, ctrl_pins[cur].port,
+                                    ctrl_pins[cur].pin, want);
+            }
+        }
+        /* Leave OE, CE, and BYTE pulled high (inactive) */
+        gpio_setv(ctrl_pins[cur].port, ctrl_pins[cur].pin, 1);
+    }
+
+    /*
+     * The second set of A18 and A19 pins (PB10 and PB11) share nets
+     * with PA6 and PA7. Let them float so their pulls don't fight.
+     */
+    gpio_setmode(SOCKET_A18B_PORT, SOCKET_A18B_PIN | SOCKET_A19B_PIN,
+                 GPIO_SETMODE_INPUT);
+
+    errs += pin_test_ks_data_addr_shorts(1);
+
+    /* Restore weak pull-down of PB10 and PB11 */
+    gpio_setv(SOCKET_A18B_PORT, SOCKET_A18B_PIN | SOCKET_A19B_PIN, 0);
+    gpio_setmode(SOCKET_A18B_PORT, SOCKET_A18B_PIN | SOCKET_A19B_PIN,
+                 GPIO_SETMODE_INPUT_PULLUPDOWN);
+
+    if (errs == 0)
+        printf("No errors detected during standalone pin tests\n");
+    return (errs);
+}
+
+static void
+print_ctrl_pin_fail(const char *name, uint32_t port, uint16_t pin, uint want)
+{
+    printf("  %-4s %s could not pull %s (%u)\n",
+           gpio_to_str(port, pin), name, want ? "high" : "low", want);
 }
 
 static uint
@@ -232,10 +323,33 @@ pin_test_ks_oe(void)
     timer_delay_msec(10);
     datadiff |= ~data_input();
     if (datadiff != 0xffffffff) {
-        printf("Floating data pins (%08x):", (uint) ~datadiff);
-        print_data_pins(~datadiff);
-        gpio_show(-1, 0xffff);
-        errs++;
+        /*
+         * A 16-bit Kicksmash (such as Kicksmash16) drives only the data
+         * lines of the socket it occupies: D0-D15 in H1 or D16-D31 in H2.
+         * Only check for floating pins in a half which is mostly driven.
+         */
+        uint32_t halfmask = 0;
+        uint32_t floating;
+        if (__builtin_popcount(datadiff & 0x0000ffff) >= 8)
+            halfmask |= 0x0000ffff;
+        if (__builtin_popcount(datadiff & 0xffff0000) >= 8)
+            halfmask |= 0xffff0000;
+        if (halfmask == 0)
+            halfmask = 0xffffffff;
+        if (halfmask == 0x0000ffff)
+            printf("16-bit Kicksmash in socket H1 (D0-D15)\n");
+        else if (halfmask == 0xffff0000)
+            printf("16-bit Kicksmash in socket H2 (D16-D31)\n");
+        if (halfmask != 0xffffffff)
+            ks_is_16bit = 1;
+
+        floating = ~datadiff & halfmask;
+        if (floating != 0) {
+            printf("Floating data pins (%08x):", (uint) floating);
+            print_data_pins(floating);
+            gpio_show(-1, 0xffff);
+            errs++;
+        }
     }
 
     /* Release Kicksmash output enable */
@@ -252,9 +366,12 @@ pin_test_ks_oe(void)
  * ----------------------------
  * Test Kicksmash pins with SOCKET_OE disabled to verify no pins affect
  * any others.
+ *
+ * If standalone is set, no Kicksmash is installed, so every pin is
+ * checked, including those which Kicksmash might otherwise drive.
  */
 static uint
-pin_test_ks_data_addr_shorts(void)
+pin_test_ks_data_addr_shorts(uint standalone)
 {
     uint     errs = 0;
     uint     cur;
@@ -288,10 +405,7 @@ pin_test_ks_data_addr_shorts(void)
         for (cur = 0; cur < NUM_DATA_ADDR_PINS; cur++) {
             curname = pin_config_get(cur, &curport, &curpin, buf0);
             state = !!gpio_get(curport, curpin);
-            if ((curport == SOCKET_A16_PORT) &&
-                ((curpin == SOCKET_A17_PIN) ||
-                 (curpin == SOCKET_A18_PIN) ||
-                 (curpin == SOCKET_A19_PIN))) {
+            if (!standalone && pin_is_bank_select(curport, curpin)) {
                 /*
                  * Don't bother checking pins which might be driven
                  * by Kicksmash in normal operation (bank select).
@@ -339,7 +453,10 @@ pin_test_ks_data_addr_shorts(void)
                 checkname = pin_config_get(check, &checkport, &checkpin, buf1);
 
                 state = !!gpio_get(checkport, checkpin);
-                if (state != !pass) {
+                if (state == !pass)
+                    continue;  // Pin is at its pull
+
+                if (!standalone) {
                     if (((checkport == SOCKET_D0_PORT) ||
                          (checkport == SOCKET_D16_PORT)) &&
                         (gpio_get(SOCKET_OE_PORT, SOCKET_OE_PIN) == 0)) {
@@ -361,10 +478,7 @@ pin_test_ks_data_addr_shorts(void)
                         continue;
                     }
 
-                    if ((checkport == SOCKET_A16_PORT) &&
-                        ((checkpin == SOCKET_A17_PIN) ||
-                         (checkpin == SOCKET_A18_PIN) ||
-                         (checkpin == SOCKET_A19_PIN))) {
+                    if (pin_is_bank_select(checkport, checkpin)) {
                         /*
                          * Don't bother checking pins which might be driven
                          * by Kicksmash in normal operation (bank select).
@@ -381,16 +495,16 @@ pin_test_ks_data_addr_shorts(void)
                             continue;
                         }
                     }
-
-                    if (errs++ == 0)
-                        printf("FAIL pin short tests\n");
-                    printf("  %-4s %s=%u caused ",
-                           gpio_to_str(curport, curpin), curname, pass);
-                    printf("%-4s %s=%u\n",
-                           gpio_to_str(checkport, checkpin), checkname, state);
-                    if (errs == 1)
-                        gpio_show(-1, 0xffff);
                 }
+
+                if (errs++ == 0)
+                    printf("FAIL pin short tests\n");
+                printf("  %-4s %s=%u caused ",
+                       gpio_to_str(curport, curpin), curname, pass);
+                printf("%-4s %s=%u\n",
+                       gpio_to_str(checkport, checkpin), checkname, state);
+                if (errs == 1)
+                    gpio_show(-1, 0xffff);
             }
 
             /* Restore pin back to pull-up / pull-down */
@@ -590,10 +704,11 @@ pin_tests(uint verbose, uint force)
     }
 
     /* Board is not standalone */
+    ks_is_16bit = 0;
     errs += pin_test_ks_oe();
 
     /* Generic tests are done. Check individual pins for short */
-    errs += pin_test_ks_data_addr_shorts();
+    errs += pin_test_ks_data_addr_shorts(0);
 
     /* Do high level protocol tests */
     if (errs == 0)

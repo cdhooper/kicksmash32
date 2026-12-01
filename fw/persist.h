@@ -30,7 +30,8 @@ typedef struct {
     uint8_t  sp_in_amiga;      // Installed in an Amiga
     uint8_t  sp_bank_current;  // Currently active bank
     uint8_t  sp_bank_merge;    // Current banks merged
-    uint8_t  sp_unused[107];   // Unused values (0x00)
+    uint8_t  sp_is_ks16;       // Board is Kicksmash16 (bank is A18-A20)
+    uint8_t  sp_unused[106];   // Unused values (0x00)
 } sram_persist_t;
 
 SRAM_PERSIST extern sram_persist_t persist;

@@ -72,7 +72,7 @@ const char cmd_prom_help[] =
 "prom service            - enter Amiga/USB message service mode\n"
 "prom temp               - show STM32 die temperature\n"
 "prom write <addr> <len> - write binary data to EEPROM (from terminal)\n"
-"prom test               - test pins (standalone board only)";
+"prom test [force]       - test pins and flash (standalone board only)";
 
 const char cmd_reset_help[] =
 "reset              - reset CPU\n"
@@ -624,8 +624,12 @@ cmd_prom(int argc, char * const *argv)
         if ((argc > 1) && (strncmp("force", argv[1], 1) == 0))
             force = 1;
         rc = pin_tests(1, force);
-        if (rc == 0)
-            rc = prom_test();
+        if ((rc == 0) || force) {
+            /* "prom test force" tests flash even if pin tests failed */
+            rc_t rc2 = prom_test();
+            if (rc == 0)
+                rc = rc2;
+        }
         if (rc != 0)
             led_alert(1);
         return (rc);
@@ -927,7 +931,7 @@ cmd_gpio(int argc, char * const *argv)
 
 static const char *const config_flag_bits[] = {
     "OEWE_PIN_SHOW", "POWEROFF_OLD", "OE_GATE", "NO_RAPID_RESET",
-        "", "", "", "",
+        "IS_KS16", "", "", "",
     "", "", "", "",
         "", "", "", "",
     "", "", "", "",
