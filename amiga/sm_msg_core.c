@@ -238,6 +238,51 @@ rom_wait_normal(uint32_t romval)
 }
 
 /*
+ * sm_send_msg
+ * -----------
+ * Sends the magic sequence, length, command, payload, and CRC of a message
+ * to KickSmash as reads of the ROM. Each 16-bit value is sent as an
+ * address, shifted by shift (1 on a 16-bit ROM bus, 2 on a 32-bit ROM bus).
+ * The caller passes a constant shift, so that the compiler can fold the
+ * shift into the address calculation. Returns the message CRC.
+ */
+static inline __attribute__((always_inline)) uint32_t
+sm_send_msg(uintptr_t rom_base, uint16_t cmd, uint16_t arglen,
+            const uint16_t *argbuf, const uint shift)
+{
+    uint     pos;
+    uint     count;
+    uint32_t crc;
+
+    /* Magic sequence: 0x0204 0x1017 0x0119 0x0117 */
+    (void) *VADDR16(rom_base + (0x0204 << shift));
+    (void) *VADDR16(rom_base + (0x1017 << shift));
+    (void) *VADDR16(rom_base + (0x0119 << shift));
+    (void) *VADDR16(rom_base + (0x0117 << shift));
+
+    (void) *VADDR16(rom_base + ((uint) arglen << shift));
+    crc = crc32(0, &arglen, sizeof (arglen));
+    crc = crc32(crc, &cmd, sizeof (cmd));
+    crc = crc32(crc, argbuf, arglen);
+    (void) *VADDR16(rom_base + ((uint) cmd << shift));
+
+    /* Send message payload */
+    count = (arglen + 1) / sizeof (uint16_t);
+    for (pos = 0; pos < count; pos++)
+        (void) *VADDR16(rom_base + ((uint) argbuf[pos] << shift));
+    if (pos & 1) {
+        /* Pad to 32-bit alignment */
+        (void) *VADDR16(rom_base + (0xaaaa << shift));
+    }
+
+    /* CRC high and low words */
+    (void) *VADDR16(rom_base + ((crc >> 16) << shift));
+    (void) *VADDR16(rom_base + ((crc & 0xffff) << shift));
+
+    return (crc);
+}
+
+/*
  * send_cmd_core
  * -------------
  * Sends a message to KickSmash. This is done by generating a "magic"
@@ -280,34 +325,14 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
     uint16_t  sm_magic[] = { 0x0204, 0x1017, 0x0119, 0x0117 };  // on stack
     //        Decimal        516     4119    281     279
 
-#if 1
-    for (pos = 0; pos < ARRAY_SIZE(sm_magic); pos++)
-        (void) *VADDR16(rom_base + (sm_magic[pos] << smash_cmd_shift));
-#else
-    (void) *VADDR16(rom_base + (sm_magic[0] << smash_cmd_shift));
-    (void) *VADDR16(rom_base + (sm_magic[1] << smash_cmd_shift));
-    (void) *VADDR16(rom_base + (sm_magic[2] << smash_cmd_shift));
-    (void) *VADDR16(rom_base + (sm_magic[3] << smash_cmd_shift));
-#endif
-
-    (void) *VADDR16(rom_base + (arglen << smash_cmd_shift));
-    crc = crc32(0, &arglen, sizeof (arglen));
-    crc = crc32(crc, &cmd, sizeof (cmd));
-    crc = crc32(crc, argbuf, arglen);
-    (void) *VADDR16(rom_base + (cmd << smash_cmd_shift));
-
-    /* Send message payload */
-    for (pos = 0; pos < (arglen + 1) / sizeof (uint16_t); pos++) {
-        (void) *VADDR16(rom_base + (argbuf[pos] << smash_cmd_shift));
-    }
-    if (pos & 1) {
-        /* Pad to 32-bit alignment */
-        (void) *VADDR16(rom_base + (0xaaaa << smash_cmd_shift));
-    }
-
-    /* CRC high and low words */
-    (void) *VADDR16(rom_base + ((crc >> 16) << smash_cmd_shift));
-    (void) *VADDR16(rom_base + ((crc & 0xffff) << smash_cmd_shift));
+    /*
+     * Each case expands sm_send_msg() with a constant shift, which the
+     * compiler folds into the address calculation.
+     */
+    if (smash_cmd_shift == 1)
+        crc = sm_send_msg(rom_base, cmd, arglen, argbuf, 1);
+    else
+        crc = sm_send_msg(rom_base, cmd, arglen, argbuf, 2);
 
     /* Extra read to kick off handling */
     cia_spin(2);
