@@ -266,6 +266,27 @@ call_main(void)
 #endif
 }
 
+/*
+ * rom_process_main
+ * ----------------
+ * smashfs main() for the process started by rom_task_entry().
+ * Called with a4 pointing at the globals.
+ */
+static int
+rom_process_main(void *arg)
+{
+    extern struct Library * __UtilityBase;
+
+    /* The global SysBase in the new globals is not yet set */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds="
+    SysBase = *(struct ExecBase **)4UL;
+#pragma GCC diagnostic pop
+    __UtilityBase = OpenLibrary(UTILITYNAME, 0);
+    (void) arg;
+    return (call_main());
+}
+
 int __regargs
 rom_process_entry(void)
 {
@@ -292,16 +313,13 @@ rom_process_entry(void)
 #ifdef DEBUG_ENTRY
     *ADDR32(0x07770020) = (uintptr_t) globals;
 #endif
-    __asm("move.l %0,a4" :: "r" (globals));
 
-    /* Globals are now available */
-//  RawPutChar('r');
-// __lib_init(SysBase);
-
-    extern struct Library * __UtilityBase;
-    __UtilityBase = OpenLibrary(UTILITYNAME, 0);
-
-    rc = call_main();
+    /*
+     * call_a4() sets a4 to the globals pointer and restores it after.
+     * Don't load a4 with inline asm here: gcc 16 treats a4 as fixed
+     * with -fbaserel, so it would not save and restore it for the caller.
+     */
+    rc = call_a4(globals, rom_process_main, NULL);
     Forbid();
     return (rc);
 }
@@ -624,12 +642,15 @@ rom_task_entry(void)
 #pragma GCC diagnostic ignored "-Warray-bounds="
     struct ExecBase *SysBase = *(struct ExecBase **)4UL;
 #pragma GCC diagnostic pop
-    __asm("movem.l d0-d7/a0-a6,-(sp)");
 //  RawPutChar('e');
 
+    /*
+     * Don't save registers here with inline asm (movem to the stack):
+     * gcc addresses locals relative to sp. A task entry need not preserve
+     * registers.
+     */
     task = FindTask(NULL);
-    globals = task->tc_UserData;
-    __asm("move.l %0,a4" :: "r" (globals));   // Point a4 at globals
+    globals = task->tc_UserData;  // Passed to rom_process_entry()
 
     DOSBase = (struct DosLibrary *) OpenLibrary(DOSNAME, 34);
     if (DOSBase == NULL) {
@@ -642,32 +663,30 @@ rom_task_entry(void)
      * rom_main(), then the caller will crash.
      * XXX: Maybe it won't now that the malloc() bug is fixed.
      */
-    child = CreateNewProcTags(NP_Entry, (ULONG) rom_process_entry,
-                              NP_Name, (ULONG) "smashfs",
-                              NP_StackSize, 8192,
-                              NP_Priority, -1,
-                              NP_CloseInput, FALSE,
-                              NP_CloseOutput, FALSE,
-                              NP_CopyVars, FALSE,
-                              NP_ExitData, (ULONG) globals,
-//                            NP_Path, 0,
-//                            NP_Input, 0,      // Default is to open NIL:
-//                            NP_Output, 0,     // Default is to open NIL:
-//                            NP_Error, 0,      // Default is NULL
-//                            NP_WindowPtr, 0,  // Workbench window (task=NULL)
-//                            NP_HomeDir, 0,    // Default is NULL from task
-//                            NP_CurrentDir, 0,  // Default is NULL from task
-//                            NP_FreeSeglist, FALSE, // Only valid if NP_Seglist
-//                            NP_ConsoleTask, msgport,
-//                            NP_Cli, TRUE,  // Parent env gets copied
-                              TAG_END);
+    /*
+     * Use CreateNewProc() with a tag array, not CreateNewProcTags(): gcc 16
+     * inline/dos.h implements the varargs call with a file-scope helper
+     * function which uses the global DOSBase (a4-relative), not the local
+     * DOSBase opened above.
+     */
+    struct TagItem tags[] = {
+        { NP_Entry,       (ULONG) rom_process_entry },
+        { NP_Name,        (ULONG) "smashfs" },
+        { NP_StackSize,   8192 },
+        { NP_Priority,    (ULONG) -1 },
+        { NP_CloseInput,  FALSE },
+        { NP_CloseOutput, FALSE },
+        { NP_CopyVars,    FALSE },
+        { NP_ExitData,    (ULONG) globals },
+        { TAG_END,        0 },
+    };
+    child = CreateNewProc(tags);
 
     CloseLibrary((struct Library *)DOSBase);
     if (child == NULL)
         dputs("Failed to start smashfs process\n");
 
 task_entry_fail:
-    __asm("movem.l (sp)+,d0-d7/a0-a6");
     return (0);
 }
 
@@ -698,10 +717,12 @@ rom_main(struct ExecBase *SysBase asm("a6"))
 
     if ((globals = globals_alloc(SysBase)) == NULL)
         goto rom_main_end;
-    __asm("move.l %0,a4" :: "r" (globals));
 
-
-    /* Globals are now available */
+    /*
+     * Don't load a4 with globals here: they are not needed, and gcc 16
+     * (-fbaserel) does not save a4 for the caller, so changing it crashes
+     * the system after this module's init returns.
+     */
 
 #if 0
     __asm("movem.l d0-d7/a0-a6,-(sp)");
