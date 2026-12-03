@@ -893,6 +893,8 @@ smash_test_msg_loopback(void)
             if (lenround > avail)
                 break;  // This will later force a wrap
 
+            sys_poll();
+
             if ((rc = send_msg_loopback(buf, len, pass)) != 0)
                 goto fail;
             count_w1 += len + KS_HDR_AND_CRC_LEN;
@@ -939,6 +941,8 @@ smash_test_msg_loopback(void)
         for (count = 0; count < MAX_MESSAGES * 2; count++) {
             uint inuse;
             uint len;
+
+            sys_poll();
 
             if ((rc = recv_msg_loopback(buf, MAX_CHUNK, &rlen, pass)) != 0)
                 goto fail;

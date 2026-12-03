@@ -278,6 +278,7 @@ check_board_standalone(void)
     uint     pass;
     uint     d31_conn;
     uint     addr_conn;
+    uint16_t addr_pins;  // A0-A15 pins detected as connected
     int      rc;
     uint64_t timeout;
     uint16_t got;
@@ -328,10 +329,17 @@ check_board_standalone(void)
 
     /*
      * Test whether address lines are connected
+     *
+     * A pin is connected if, in either pass, it did not follow the
+     * pull-down (pass 0) or pull-up (pass 1), or it followed the pull
+     * and was later seen opposite to it (toggling). addr_pins accumulates
+     * connected pins across both passes, so lines held static at a mix
+     * of high and low values are also detected.
      */
     usb_poll();
     gpio_setmode(SOCKET_A0_PORT, 0xffff, GPIO_SETMODE_INPUT_PULLUPDOWN);
     conn = 0;
+    addr_pins = 0;
 
     for (pass = 0; pass <= 1; pass++) {
         gpio_setv(SOCKET_A0_PORT, 0xffff, pass);
@@ -343,6 +351,7 @@ check_board_standalone(void)
                 got ^= 0xffff;
             if (armed & got) {
                 conn = 1;  // armed pin is opposite of pull-up or pull-down
+                addr_pins |= armed & got;
                 break;     // can stop now
             }
             /* Arm any GPIOs which are in the same state as pull-up/down */
@@ -353,6 +362,12 @@ check_board_standalone(void)
              * Most address lines didn't arm within the timeout period:
              * must be connected to the Amiga.
              */
+            conn = 1;
+        }
+        /* Pins which never followed the pull are connected */
+        addr_pins |= (uint16_t) ~armed;
+        if (__builtin_popcount(addr_pins) >= 12) {
+            /* Most address lines are connected across both passes */
             conn = 1;
         }
         if (conn)
@@ -648,6 +663,16 @@ in_amiga:
         /* Set address lines as floating input */
         gpio_setmode(SOCKET_A0_PORT, 0xffff, GPIO_SETMODE_INPUT);
         gpio_setmode(SOCKET_A13_PORT, 0x00fe, GPIO_SETMODE_INPUT);
+        if (!kbrst_in_amiga) {
+            /*
+             * KBRST is not connected. Weakly pull it up so that an
+             * OE gate (FILTER_OE = SOCKET_OE | SOCKET_CE | ~KBRST) does
+             * not see the Amiga as held in reset and block flash reads.
+             */
+            gpio_setv(KBRST_PORT, KBRST_PIN, 1);
+            gpio_setmode(KBRST_PORT, KBRST_PIN,
+                         GPIO_SETMODE_INPUT_PULLUPDOWN);
+        }
         board_is_standalone = false;
         board_state &= ~BOARD_STATE_STANDALONE;
         return;

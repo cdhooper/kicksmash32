@@ -33,19 +33,50 @@
 /*
  * See main.c for the memory map.
  */
-#define FULL_STACK_REGS 0x120
+#define FULL_STACK_REGS 0x400
 
+/*
+ * 68000 support. The 68000 has no VBR, so its vectors are always in RAM at
+ * address 0, and its exception stack frame has no format/vector word.
+ * Each vector in RAM points to a stub (see vector_stubs_68000), which
+ * stores the vector offset in the save area before going to the handler.
+ *
+ * NO_VBR_FLAG    Byte, nonzero if the CPU has no VBR (68000)
+ * FAULT68K_FC    Word, 68000 bus/address error function code + R/W + I/N
+ * FAULT68K_ADDR  Long, 68000 bus/address error access address
+ * FAULT68K_IR    Word, 68000 bus/address error instruction register
+ *
+ * These are at the end of the runtime counters area (see main.c).
+ */
+#define NO_VBR_FLAG     0x107c
+#define FAULT68K_FC     0x1070
+#define FAULT68K_ADDR   0x1072
+#define FAULT68K_IR     0x1076
+#define STUB68K_SIZE    10      // Bytes per stub in vector_stubs_68000
+
+#define XSTR(x) STR(x)
+#define STR(x)  #x
+
+/*
+ * The vector offset is taken from the CPU exception frame, except on the
+ * 68000, where the vector stub has already stored it in the save area.
+ */
 #define SAVE_FULL_FRAME() __asm__ __volatile__( \
                             "movem.l d0-d7/a0-a7,%c0\n\t" \
                             "move.w 0(sp),%c0+0x40\n\t"  /* SR */ \
                             "move.l 2(sp),%c0+0x42\n\t"  /* PC */ \
-                            "move.w 6(sp),%c0+0x46"      /* Vect */ \
-                            :: "i" (FULL_STACK_REGS) : "memory")
+                            "tst.b  %c1\n\t"             /* 68000? */ \
+                            "bne.s  1f\n\t" \
+                            "move.w 6(sp),%c0+0x46\n"    /* Vect */ \
+                            "1:" \
+                            :: "i" (FULL_STACK_REGS), "i" (NO_VBR_FLAG) \
+                            : "memory", "cc")
 
 /*
  * This structure has a size of 0x48 bytes, and there are two in memory:
- * The first at 0x120 is the interrupt/exception save area.
- * The second at 0x168 is reserved for snapshots of exception frames.
+ * The first at 0x400 is the interrupt/exception save area.
+ * The second at 0x448 is reserved for snapshots of exception frames.
+ * They follow the 68000 vector table (0x000-0x3ff).
  */
 typedef struct
 __attribute__((packed)) {
@@ -167,7 +198,19 @@ irq_show_regs_at(full_stack_regs_t *regs)
     printf("  SP %08x  PC %08x  SR %04x  Vect %04x",
            sp_reg, pc_reg, sr_reg, vector_offset);
     vblank_ints = 0;
-    switch (vector_offset >> 12) {
+    if (*VADDR8(NO_VBR_FLAG)) {
+        /*
+         * 68000 stack frame: SR and PC (6 bytes). For a bus or address
+         * error, the vector stub has removed the extra access information
+         * (8 bytes) from the frame and saved it.
+         */
+        if ((vector_offset == 0x08) || (vector_offset == 0x0c)) {
+            printf("  Addr %08x  FC %04x  IR %04x",
+                   *VADDR32(FAULT68K_ADDR), *VADDR16(FAULT68K_FC),
+                   *VADDR16(FAULT68K_IR));
+        }
+        sp_reg += 6;
+    } else switch (vector_offset >> 12) {
         default:
             /* Invalid format */
             break;
@@ -699,19 +742,171 @@ const void *vectors[] =
     VECTOR(Default), VECTOR(Default), VECTOR(Default), VECTOR(Default), // 252
 };
 
+/*
+ * Number of vectors defined by the CPU (0-63), which on a 68000 (no VBR)
+ * each have a stub in vector_stubs_68000. Vectors 64-255 are user vectors,
+ * which only a vectored interrupt can reach. No Amiga hardware supplies a
+ * user vector number, so on a 68000 they go to vector_irq_rom_68000.
+ */
+#define RAM_VECTORS 64
+
+/*
+ * vector_stubs_68000
+ * ------------------
+ * One 10-byte stub per vector, used only on the 68000. The 68000 exception
+ * frame does not say which vector was taken, so each stub stores its
+ * vector offset where SAVE_FULL_FRAME() would have saved it from the
+ * frame, then branches to common code which jumps to the handler in
+ * vectors[]. No registers are modified before the handler is entered.
+ *
+ * A 68000 bus or address error (vectors 2 and 3) stacks 8 bytes of access
+ * information below the SR and PC. The common code saves that information
+ * and removes it from the stack, so that the handler sees (and returns
+ * with RTE through) a normal SR + PC frame. Returning will resume at the
+ * stacked PC, which on the 68000 is only near the faulting instruction.
+ */
+__asm__(
+"   .text                                                   \n"
+"   .even                                                   \n"
+"_vector_stubs_68000:                                       \n"
+"   .set    vecoff, 0                                       \n"
+"   .rept   " XSTR(RAM_VECTORS) "                           \n"
+"   move.w  #vecoff, (" XSTR(FULL_STACK_REGS) " + 0x46).w   \n"
+"   bra.w   _vector_stub_common_68000                       \n"
+"   .set    vecoff, vecoff + 4                              \n"
+"   .endr                                                   \n"
+"_vector_stub_common_68000:                                 \n"
+"   cmpi.w  #0x10, (" XSTR(FULL_STACK_REGS) " + 0x46).w     \n"
+"   bhs.s   1f                                              \n"
+"   move.w  (sp), (" XSTR(FAULT68K_FC) ").w                 \n"
+"   move.l  2(sp), (" XSTR(FAULT68K_ADDR) ").w              \n"
+"   move.w  6(sp), (" XSTR(FAULT68K_IR) ").w                \n"
+"   addq.l  #8, sp                \n" // Remove access information
+"1:                                                         \n"
+"   subq.l  #4, sp                \n" // Space for handler address
+"   move.l  a0, -(sp)                                       \n"
+"   movea.w (" XSTR(FULL_STACK_REGS) " + 0x46).w, a0        \n"
+"   adda.l  #_vectors, a0                                   \n"
+"   move.l  (a0), 4(sp)           \n" // Handler address from vectors[]
+"   move.l  (sp)+, a0                                       \n"
+"   rts                           \n" // Go to handler
+);
+extern const char vector_stubs_68000[];
+
+/*
+ * vector_irq_rom_68000
+ * --------------------
+ * On the A1000, A500 and A2000, the 68000 interrupt acknowledge cycle is
+ * not autovectored by hardware. The CPU reads the vector number from ROM
+ * at 0xfffff0 + 2 * level, which is the last 16 bytes of the ROM image.
+ * If the image doesn't have the vector numbers 24-31 there (such as an
+ * image shorter than 512K, followed by erased flash which reads 0xff),
+ * the CPU takes whatever vector the ROM data gives.
+ *
+ * All user vectors (64-255, including 255 for erased flash) point here. A user vector can only be reached by a
+ * vectored interrupt, and when the 68000 accepts an interrupt it sets the
+ * SR interrupt mask to that interrupt's level. That level selects the
+ * autovector stub, so the interrupt is handled normally. Registers are
+ * not modified. INT_COUNTER(12) counts these interrupts.
+ */
+#define IRQ_ROM_COUNTER    0x1030  // INT_COUNTER(12)
+__asm__(
+"   .text                                                   \n"
+"   .even                                                   \n"
+"_vector_irq_rom_68000:                                     \n"
+"   addq.l  #1, (" XSTR(IRQ_ROM_COUNTER) ").w               \n"
+"   subq.l  #4, sp                \n" // Space for stub address
+"   move.l  d0, -(sp)                                       \n"
+"   move.w  sr, d0                                          \n"
+"   andi.l  #0x0700, d0           \n" // Level being serviced << 8
+"   lsr.w   #7, d0                \n" // Level * 2
+"   move.w  d0, -(sp)                                       \n"
+"   lsl.w   #2, d0                \n" // Level * 8
+"   add.w   (sp)+, d0             \n" // Level * 10 (STUB68K_SIZE)
+"   addi.l  #_vector_stubs_68000 + 24 * " XSTR(STUB68K_SIZE) ", d0 \n"
+"   move.l  d0, 4(sp)                                       \n"
+"   move.l  (sp)+, d0                                       \n"
+"   rts                           \n" // Go to autovector stub
+);
+extern const char vector_irq_rom_68000[];
+
+/*
+ * vbr_set
+ * -------
+ * Set the CPU Vector Base Register. Returns 0 if the CPU has no VBR
+ * (68000), in which case the vectors in RAM at address 0 are used.
+ *
+ * The 68000 takes an Illegal Instruction exception on MOVEC. The vector
+ * for that exception at address 0x10 is temporarily pointed at a handler
+ * which flags the failure and skips the MOVEC instruction. A 68010 or
+ * later CPU executes the MOVEC without an exception, so it doesn't matter
+ * where its VBR pointed before (a soft reset doesn't clear VBR).
+ *
+ * This must be called with interrupts disabled, and does not use globals
+ * (it runs before globals_init()).
+ */
+static uint
+vbr_set(const void *vbr)
+{
+    uint no_vbr;
+
+    __asm__ __volatile__(
+        "move.l  0x10, -(sp)    \n\t"  // Save Illegal Instruction vector
+        "lea     9f(pc), a0     \n\t"
+        "move.l  a0, 0x10       \n\t"  // Temporary handler
+        "moveq   #0, %0         \n\t"
+        "move.l  %1, d0         \n\t"
+        ".long   0x4e7b0801     \n\t"  // movec d0,vbr: Illegal Inst on 68000
+        "bra.s   8f             \n"
+        "9:                     \n\t"  // Illegal Instruction handler
+        "moveq   #1, %0         \n\t"  // No VBR (68000)
+        "addq.l  #4, 2(sp)      \n\t"  // Skip the 4-byte MOVEC
+        "rte                    \n"
+        "8:                     \n\t"
+        "move.l  (sp)+, 0x10"          // Restore Illegal Instruction vector
+        : "=&d" (no_vbr)
+        : "r" (vbr)
+        : "d0", "a0", "memory", "cc");
+
+    return (!no_vbr);
+}
+
 void
 vectors_init(void *base)
 {
+    volatile uint32_t *ram_vectors = base;
+    uint vec;
+    uint have_vbr;
+
+    /*
+     * VECTOR_BASE_IN_RAM copies all 256 vectors to base (address 0).
+     */
 #undef VECTOR_BASE_IN_RAM
 #ifdef VECTOR_BASE_IN_RAM
     memcpy(base, vectors, sizeof (vectors));
-    __asm("movec %0,VBR" :: "r" (base));  // Set up vector base in RAM
+    have_vbr = vbr_set(base);     // Set up vector base in RAM
 #else
-    (void) base;
-    __asm("movec %0,VBR" :: "r" (vectors));  // Set up vector base in ROM
+    have_vbr = vbr_set(vectors);  // Set up vector base in ROM
 #endif
 
+    if (!have_vbr) {
+        /*
+         * No VBR (68000): the CPU always uses vectors at address 0,
+         * so base must be 0. Vectors 0 and 1 (reset SP and PC) are only
+         * read from ROM.
+         */
+        for (vec = 2; vec < RAM_VECTORS; vec++) {
+            ram_vectors[vec] = (uintptr_t) vector_stubs_68000 +
+                               vec * STUB68K_SIZE;
+        }
+        /* Vectored interrupts with a bad vector number from ROM */
+        for (vec = RAM_VECTORS; vec < 256; vec++)
+            ram_vectors[vec] = (uintptr_t) vector_irq_rom_68000;
+    }
+    *VADDR8(NO_VBR_FLAG) = !have_vbr;
+
     memset((void *)&INT_COUNTER(0), 0, 10 * 4);  // Wipe interrupt counters
+    INT_COUNTER(12) = 0;
 }
 
 __attribute__((noinline))

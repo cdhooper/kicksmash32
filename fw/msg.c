@@ -1047,7 +1047,8 @@ encap_add_crc:
                     goto oe_reply_end;
                 }
                 __asm__ volatile("dmb");
-                dma_left = dma_get_number_of_data(DMA1, DMA_CHANNEL5);
+                /* DMA2 (TIM5) is used in both 16-bit and 32-bit modes */
+                dma_left = dma_get_number_of_data(DMA2, DMA_CHANNEL5);
             }
         }
         dma_last = dma_left;

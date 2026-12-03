@@ -142,6 +142,8 @@ typedef struct {
 const char *smash_err(uint status);
 
 extern uint     smash_cmd_shift;
+extern uint     sm_rom_bus16;     // Kickstart ROM is on a 16-bit data bus
+void sm_rom_bus_detect(void);
 extern uint8_t  host_interface_version;
 
 #endif /* _SM_MSG_H */

@@ -154,6 +154,9 @@
 #define ARRAY_SIZE(x) ((sizeof (x) / sizeof ((x)[0])))
 
 void cpu_control_init(void);
+#ifdef STANDALONE
+unsigned int get_cpu(void);
+#endif
 void cia_spin(unsigned int ticks);
 
 #ifndef _DCC
@@ -226,85 +229,91 @@ mmu_set_tc_040(uint32_t tc)
 OK_UNUSED static inline uint32_t
 cpu_get_cacr(void)
 {
-    uint32_t value;
-    __asm volatile("movec cacr, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0002" : "=d" (value)::);  // movec cacr,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_cacr(uint32_t value)
 {
-    __asm volatile("movec %0, cacr" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0002" :: "d" (d0):);  // movec d0,cacr
 }
 
 OK_UNUSED static inline uint32_t
 cpu_get_dtt0(void)
 {
-    uint32_t value;
-    __asm volatile("movec dtt0, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0006" : "=d" (value)::);  // movec dtt0,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_dtt0(uint32_t value)
 {
-    __asm volatile("movec %0, dtt0" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0006" :: "d" (d0):);  // movec d0,dtt0
 }
 
 OK_UNUSED static inline uint32_t
 cpu_get_dtt1(void)
 {
-    uint32_t value;
-    __asm volatile("movec dtt1, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0007" : "=d" (value)::);  // movec dtt1,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_dtt1(uint32_t value)
 {
-    __asm volatile("movec %0, dtt1" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0007" :: "d" (d0):);  // movec d0,dtt1
 }
 
 OK_UNUSED static inline uint32_t
 cpu_get_itt0(void)
 {
-    uint32_t value;
-    __asm volatile("movec itt0, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0004" : "=d" (value)::);  // movec itt0,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_itt0(uint32_t value)
 {
-    __asm volatile("movec %0, itt0" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0004" :: "d" (d0):);  // movec d0,itt0
 }
 
 OK_UNUSED static inline uint32_t
 cpu_get_itt1(void)
 {
-    uint32_t value;
-    __asm volatile("movec itt1, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0005" : "=d" (value)::);  // movec itt1,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_itt1(uint32_t value)
 {
-    __asm volatile("movec %0, itt1" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0005" :: "d" (d0):);  // movec d0,itt1
 }
 
 OK_UNUSED static inline uint32_t
 cpu_get_pcr(void)
 {
-    uint32_t value;
-    __asm volatile("movec pcr, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0808" : "=d" (value)::);  // movec pcr,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_pcr(uint32_t value)
 {
-    __asm volatile("movec %0, pcr" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0808" :: "d" (d0):);  // movec d0,pcr
 }
 
 OK_UNUSED static inline uint16_t
@@ -324,15 +333,16 @@ cpu_set_sr(uint16_t value)
 OK_UNUSED static inline uint32_t
 cpu_get_tc(void)
 {
-    uint32_t value;
-    __asm volatile("movec tc, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0003" : "=d" (value)::);  // movec tc,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_tc(uint32_t value)
 {
-    __asm volatile("movec %0, tc" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0003" :: "d" (d0):);  // movec d0,tc
 }
 
 OK_UNUSED static inline uint32_t
@@ -390,43 +400,46 @@ cpu_set_tt1(uint32_t value)
 OK_UNUSED static inline uint32_t
 cpu_get_vbr(void)
 {
-    uint32_t value;
-    __asm volatile("movec vbr, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0x4e7a0801" : "=d" (value)::);  // movec vbr,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 cpu_set_vbr(uint32_t value)
 {
-    __asm volatile("movec %0, vbr" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0x4e7b0801" :: "d" (d0):);  // movec d0,vbr
 }
 
 OK_UNUSED static inline uint32_t
 fpu_get_fpcr(void)
 {
-    uint32_t value;
-    __asm volatile("fmove.l fpcr, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0xf200b000" : "=d" (value)::);  // fmove.l fpcr,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 fpu_set_fpcr(uint32_t value)
 {
-    __asm volatile("fmove.l %0, fpcr" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0xf2009000" :: "d" (d0):);  // fmove.l d0,fpcr
 }
 
 OK_UNUSED static inline uint32_t
 fpu_get_fpsr(void)
 {
-    uint32_t value;
-    __asm volatile("fmove.l fpsr, %0" : "=d" (value)::);
+    register uint32_t value __asm("d0");
+    __asm volatile(".long 0xf200a800" : "=d" (value)::);  // fmove.l fpsr,d0
     return (value);
 }
 
 OK_UNUSED static inline void
 fpu_set_fpsr(uint32_t value)
 {
-    __asm volatile("fmove.l %0, fpsr" :: "d" (value):);
+    register uint32_t d0 __asm("d0") = value;
+    __asm volatile(".long 0xf2008800" :: "d" (d0):);  // fmove.l d0,fpsr
 }
 
 OK_UNUSED static inline void
@@ -434,7 +447,7 @@ cpu_cache_flush_040(void)
 {
     /* Flush Instruction and Data Cache: 0xf4f8  cpusha %bc */
     __asm volatile("nop\n\t"
-                   "cpusha %bc");
+                   ".word 0xf4f8");
 }
 
 OK_UNUSED static inline void
@@ -458,7 +471,7 @@ cpu_cache_invalidate_040(void)
 {
     /* Invalidate Instruction and Data Cache: 0xf4d8  cinva %bc */
     __asm volatile("nop\n\t"
-                   "cinva %bc");
+                   ".word 0xf4d8");
 }
 
 OK_UNUSED static inline void
@@ -466,7 +479,7 @@ cpu_cache_invalidate_040_inst(void)
 {
     /* Invalidate Instruction Cache: 0xf498  cinva %ic */
     __asm volatile("nop\n\t"
-                   "cinva %ic");
+                   ".word 0xf498");
 }
 
 OK_UNUSED static inline void
@@ -474,7 +487,7 @@ cpu_cache_invalidate_040_data(void)
 {
     /* Invalidate Data Cache: 0xf458  cinva %dc */
     __asm volatile("nop\n\t"
-                   "cinva %dc");
+                   ".word 0xf458");
 }
 
 OK_UNUSED static inline void

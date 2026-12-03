@@ -37,9 +37,10 @@
 
 /*
  * Memory map
- *    0x00000120    [0x50] register save area
- *    0x00000200   [0x100] vectors
- *    0x00001000    [0x80] runtime counters
+ *    0x00000000   [0x400] 68000 vectors (68000 has no VBR)
+ *    0x00000400    [0x90] register save area (2 x 0x48)
+ *    0x00001000    [0x70] runtime counters
+ *    0x00001070    [0x10] 68000 fault info and no-VBR flag (vectors.c)
  *    0x00001080    [0x80] sprite data
  *    0x00001100  [0xff00] stack
  *    0x00010000 [0x10000] bsschip
@@ -48,18 +49,12 @@
  *    0x0002a000  [0x5000] bitplane 2
  *    0x00030000 [0x10000] globals
  *    0x00040000 [0x10000] malloc RAM
- *
- * XXX: The 0x120 and 0x200 areas need to be reconsidered for compatibility
- *      with the 68000 CPU. That CPU must have vectors at 0x00000000. The
- *      vectors_init() code will need to change to detect 68000 and copy
- *      the vectors there rather than relying on VBR to ROM. See get_cpu()
- *      for a cheap method to detect 68000/68008/68010.
  */
 
 __attribute__ ((section (".romver")))
 const char RomID[] = "$VER: KickSmash ROM Switcher "VERSION" (" BUILD_DATE" "BUILD_TIME ")\n";
 
-#define VECTORS_BASE (RAM_BASE + 0x200)
+#define VECTORS_BASE 0x00000000  // 68000 vectors are always at address 0
 #define COUNTER0     (RAM_BASE + 0x1000)
 #define COUNTER1     (RAM_BASE + 0x1004)
 #define COUNTER2     (RAM_BASE + 0x1008)

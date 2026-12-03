@@ -20,6 +20,15 @@
 #define SWAP32(x) __builtin_bswap32(x)
 #define SWAP64(x) __builtin_bswap64(x)
 
+/*
+ * A Kickstart ROM image which begins with 0x1114 is 512K. The last 16
+ * bytes hold the interrupt vector numbers (24-31) which the CPU reads
+ * from ROM at 0xfffff0 + 2 * level during an interrupt acknowledge cycle
+ * on Amigas which don't autovector in hardware (A1000, A500, A2000).
+ */
+#define ROM_SIZE          0x80000
+#define ROM_VECNUM_SIZE   16
+
 #define HUNK_UNIT         999
 #define HUNK_NAME         1000
 #define HUNK_CODE         1001
@@ -127,8 +136,9 @@ usage(void)
 {
     fprintf(stderr,
             "This program is used to convert an Amiga hunk file to ROM image.\n"
-            "Usage: dehunk [-v] infile outfile\n"
+            "Usage: dehunk [-r] [-v] infile outfile\n"
             "-h  display help\n"
+            "-r  pad to a 512K ROM with interrupt vector numbers at the end\n"
             "-v  verbose output\n");
 }
 
@@ -138,6 +148,7 @@ main(int argc, char *argv[])
     int arg;
     const char *infile = NULL;
     const char *outfile = NULL;
+    int rom_pad = 0;
     struct stat st;
     FILE *ifp;
     FILE *ofp;
@@ -156,6 +167,9 @@ main(int argc, char *argv[])
                     case '?':
                         usage();
                         exit(0);
+                    case 'r':
+                        rom_pad = 1;
+                        break;
                     case 'v':
                         txtout = stdout;
                         break;
@@ -320,6 +334,27 @@ main(int argc, char *argv[])
             DPRINTF("%-6s (%u) len=%lu\n", hunkname, hunktype,
                     (unsigned long) (lwords * sizeof (uint32_t)));
         }
+    }
+
+    if (rom_pad) {
+        long pos = ftell(ofp);
+        uint8_t vecnum[ROM_VECNUM_SIZE];
+        int vec;
+
+        if (pos < 0)
+            err(EXIT_FAILURE, "Can not determine size of %s", outfile);
+        if (pos > ROM_SIZE - ROM_VECNUM_SIZE) {
+            errx(EXIT_FAILURE, "ROM image size 0x%lx exceeds 0x%x",
+                 pos, ROM_SIZE - ROM_VECNUM_SIZE);
+        }
+        for (; pos < ROM_SIZE - ROM_VECNUM_SIZE; pos++)
+            fputc(0xff, ofp);
+        for (vec = 0; vec < 8; vec++) {
+            vecnum[vec * 2] = 0x00;
+            vecnum[vec * 2 + 1] = 24 + vec;
+        }
+        if (fwrite(vecnum, sizeof (vecnum), 1, ofp) != 1)
+            err(EXIT_FAILURE, "Failed to write %s", outfile);
     }
 
     if (ofp != stdout)

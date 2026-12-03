@@ -76,6 +76,7 @@ $(eval $(call RELEASE_IT,amiga/SmashTool.info,amiga/SmashTool.info))
 $(eval $(call RELEASE_IT,amiga/SmashTool_HiRes.info,amiga/SmashTool_HiRes.info))
 $(eval $(call RELEASE_IT,amiga/romswitch,amiga/romswitch))
 $(eval $(call RELEASE_IT,romswitcher/switcher.rom,amiga/switcher.rom))
+$(eval $(call RELEASE_IT,romswitcher/switcher512.rom,amiga/switcher512.rom))
 $(eval $(call RELEASE_IT,README.md,README.md))
 $(eval $(call RELEASE_IT,LICENSE.md,LICENSE.md))
 $(foreach DOC,$(wildcard doc/*.txt doc/*.md),$(eval $(call RELEASE_IT,$(DOC),$(DOC))))
@@ -90,6 +91,9 @@ release: all
 	@$(MAKE) do_release
 
 do_release: populating $(RELEASE_TARGETS) $(RELEASE_LHA) $(RELEASE_ZIP) $(RELEASE_ADF)
+
+# Files in the release amiga/ directory which are not put on the ADF
+ADF_EXCLUDE := switcher512.rom smashfsrom smashfsrom_d
 
 AMIGA_RELS := $(RELEASE_SUBDIR)/amiga/* \
 	      $(RELEASE_SUBDIR)/README.md $(RELEASE_SUBDIR)/LICENSE.md
@@ -107,7 +111,7 @@ $(RELEASE_ADF): all populating $(RELEASE_TARGETS)
 	@echo "* Building $@"
 	@rm -f $@
 	xdftool $@ format "kicksmash_$(VERSION)"
-	for f in $(RELEASE_DIR)/amiga/*; do \
+	for f in $(filter-out $(ADF_EXCLUDE:%=$(RELEASE_DIR)/amiga/%),$(wildcard $(RELEASE_DIR)/amiga/*)); do \
 		xdftool $@ write "$$f" $$(basename "$$f"); \
 	done
 	xdftool $@ boot install

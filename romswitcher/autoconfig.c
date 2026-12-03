@@ -22,6 +22,7 @@
 #include "util.h"
 #include "med_cmdline.h"
 #include "timer.h"
+#include "cpu_control.h"
 
 #define Z2_CFG_BASE 0x00e80000
 #define Z3_CFG_BASE 0xff000000
@@ -325,6 +326,19 @@ get_z2_byte(uint offset)
 }
 
 /*
+ * cpu_has_32bit_addr
+ * ------------------
+ * Returns true if the CPU can address the Zorro III range. The 68000 and
+ * 68010 have a 24-bit address bus. A 68EC020 also has a 24-bit address
+ * bus, but it can't be told apart from a 68020 (it is reported as 68020).
+ */
+static bool
+cpu_has_32bit_addr(void)
+{
+    return (cpu_type >= 68020);
+}
+
+/*
  * get_z3_byte
  * -----------
  * Get a single byte from the Zorro III configuration address range
@@ -607,38 +621,49 @@ autoconfig_decode(uint8_t *cfgdata, uint cfgsize)
     return (RC_SUCCESS);
 }
 
+/*
+ * autoconfig_window_is_empty
+ * --------------------------
+ * Returns true if no board appears in the configuration window: every
+ * byte of the signature reads the same value. That covers a terminated
+ * bus (all 0x00 or 0xff), and also an unterminated one, such as the A500
+ * with nothing in the Zorro II configuration space. There the 68000 reads
+ * back whatever was last on the data bus, typically its own prefetched
+ * instruction word, which is the same for every read from the one loop
+ * in autoconfig_signature_read(). A real autoconfig ROM has different
+ * values in its type, product, flags and manufacturer fields.
+ */
+static bool
+autoconfig_window_is_empty(ac_cfg_window_t cfg_window)
+{
+    uint8_t sig[PRESENT_CHECK];
+    uint    cur;
+
+    autoconfig_signature_read(cfg_window, sig);
+    for (cur = 1; cur < PRESENT_CHECK; cur++)
+        if (sig[cur] != sig[0])
+            return (false);
+    return (true);
+}
+
 static uint
 z2_is_present(void)
 {
-    uint cur;
-    for (cur = 0; cur < PRESENT_CHECK; cur++)
-        if (get_z2_byte(cur) != 0x00)
-            break;
-    if (cur != PRESENT_CHECK) {
-        for (cur = 0; cur < PRESENT_CHECK; cur++)
-            if (get_z2_byte(cur) != 0xff)
-                break;
-    }
-    if (cur != PRESENT_CHECK)
-        return (1);  // Board does not have all 0x00 or 0xff values
-    return (0);
+    return (!autoconfig_window_is_empty(AC_CFG_WINDOW_Z2));
 }
 
 static uint
 z3_is_present(void)
 {
-    uint cur;
-    for (cur = 0; cur < PRESENT_CHECK; cur++)
-        if (get_z3_byte(cur) != 0x00)
-            break;
-    if (cur != PRESENT_CHECK) {
-        for (cur = 0; cur < PRESENT_CHECK; cur++)
-            if (get_z3_byte(cur) != 0xff)
-                break;
-    }
-    if (cur != PRESENT_CHECK)
-        return (1);  // Board does not have all 0x00 or 0xff values
-    return (0);
+    /*
+     * A CPU with a 24-bit address bus (68000, 68010) can't reach the
+     * Zorro III config aperture at 0xff000000: it would access chip RAM
+     * at address 0 instead (where the 68000 vectors are).
+     */
+    if (!cpu_has_32bit_addr())
+        return (0);
+
+    return (!autoconfig_window_is_empty(AC_CFG_WINDOW_Z3));
 }
 
 rc_t
@@ -658,6 +683,8 @@ autoconfig_show(void)
     }
     printf("\n");
     rc1 = autoconfig_decode(buf, sizeof (buf));
+    if (!cpu_has_32bit_addr())
+        return (rc1);  // No Zorro III with a 24-bit CPU address bus
     printf("ZIII ff000000:");
     for (cur = 0; cur < sizeof (buf); cur++) {
         uint8_t value = get_z3_byte(cur);
@@ -824,8 +851,13 @@ autoconfig_z3_address(uint32_t addr)
 rc_t
 autoconfig_address(uint32_t addr)
 {
-    if ((addr >= 0x10000000) && (addr < 0x80000000))
+    if ((addr >= 0x10000000) && (addr < 0x80000000)) {
+        if (!cpu_has_32bit_addr()) {
+            printf("No Zorro III with a %u CPU\n", cpu_type);
+            return (RC_BAD_PARAM);
+        }
         return (autoconfig_z3_address(addr));
+    }
     if (((addr >= 0x00200000) && (addr < 0x00a00000)) ||
         ((addr >= 0x00e90000) && (addr < 0x00f00000)))
         return (autoconfig_z2_address(addr));
@@ -913,8 +945,11 @@ void
 autoconfig_init(void)
 {
     /* Create address range lists      Base        Size             Top */
-    autoconfig_insert(AC_TYPE_FREE_Z3, 0x10000000, 0x30000000);  // 0x40000000
-    autoconfig_insert(AC_TYPE_FREE_Z3, 0x40000000, 0x40000000);  // 0x80000000
+    if (cpu_has_32bit_addr()) {
+        /* No Zorro III address space with a 24-bit CPU address bus */
+        autoconfig_insert(AC_TYPE_FREE_Z3, 0x10000000, 0x30000000);
+        autoconfig_insert(AC_TYPE_FREE_Z3, 0x40000000, 0x40000000);
+    }
     autoconfig_insert(AC_TYPE_FREE_Z2, 0x00200000, 0x00800000);  // 0x00a00000
     autoconfig_insert(AC_TYPE_FREE_Z2, 0x00e90000, 0x00070000);  // 0x0f000000
 

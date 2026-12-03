@@ -49,6 +49,15 @@ uintptr_t sm_rom_base = ROM_BASE;
 uint smash_cmd_shift = 2;
 extern uint flag_debug;
 
+/*
+ * Non-zero if the Kickstart ROM is on a 16-bit data bus (Amiga 500, 600,
+ * 2000), where ROM A0 is CPU A1 (smash_cmd_shift = 1). There, a 32-bit
+ * read is split into two 16-bit ROM bus cycles, so replies are read with
+ * 16-bit reads. Values are sent with 16-bit reads on any bus, so that each
+ * is a single ROM bus cycle. See sm_rom_bus_detect().
+ */
+uint sm_rom_bus16 = 0;
+
 #if defined(ROMFS) || defined(STANDALONE)
 #define SMASH_REPLY_WAIT 0
 #else
@@ -267,41 +276,42 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
     uint32_t  val32 = 0;
     uint      replyround;
     uint32_t  rombase_value = *VADDR32(rom_base);
+    const uint bus16 = sm_rom_bus16;
     uint16_t  sm_magic[] = { 0x0204, 0x1017, 0x0119, 0x0117 };  // on stack
     //        Decimal        516     4119    281     279
 
 #if 1
     for (pos = 0; pos < ARRAY_SIZE(sm_magic); pos++)
-        (void) *VADDR32(rom_base + (sm_magic[pos] << smash_cmd_shift));
+        (void) *VADDR16(rom_base + (sm_magic[pos] << smash_cmd_shift));
 #else
-    (void) *VADDR32(rom_base + (sm_magic[0] << smash_cmd_shift));
-    (void) *VADDR32(rom_base + (sm_magic[1] << smash_cmd_shift));
-    (void) *VADDR32(rom_base + (sm_magic[2] << smash_cmd_shift));
-    (void) *VADDR32(rom_base + (sm_magic[3] << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (sm_magic[0] << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (sm_magic[1] << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (sm_magic[2] << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (sm_magic[3] << smash_cmd_shift));
 #endif
 
-    (void) *VADDR32(rom_base + (arglen << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (arglen << smash_cmd_shift));
     crc = crc32(0, &arglen, sizeof (arglen));
     crc = crc32(crc, &cmd, sizeof (cmd));
     crc = crc32(crc, argbuf, arglen);
-    (void) *VADDR32(rom_base + (cmd << smash_cmd_shift));
+    (void) *VADDR16(rom_base + (cmd << smash_cmd_shift));
 
     /* Send message payload */
     for (pos = 0; pos < (arglen + 1) / sizeof (uint16_t); pos++) {
-        (void) *VADDR32(rom_base + (argbuf[pos] << smash_cmd_shift));
+        (void) *VADDR16(rom_base + (argbuf[pos] << smash_cmd_shift));
     }
     if (pos & 1) {
         /* Pad to 32-bit alignment */
-        (void) *VADDR32(rom_base + (0xaaaa << smash_cmd_shift));
+        (void) *VADDR16(rom_base + (0xaaaa << smash_cmd_shift));
     }
 
     /* CRC high and low words */
-    (void) *VADDR32(rom_base + ((crc >> 16) << smash_cmd_shift));
-    (void) *VADDR32(rom_base + ((crc & 0xffff) << smash_cmd_shift));
+    (void) *VADDR16(rom_base + ((crc >> 16) << smash_cmd_shift));
+    (void) *VADDR16(rom_base + ((crc & 0xffff) << smash_cmd_shift));
 
     /* Extra read to kick off handling */
     cia_spin(2);
-    val32 = *VADDR32(rom_base + 0x1554); // remote addr 0x0555 or 0x0aaa
+    (void) *VADDR16(rom_base + 0x1554);  // remote addr 0x0555 or 0x0aaa
 
     /*
      * Delay to prevent reads before Kicksmash has set up DMA hardware
@@ -332,8 +342,15 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
          word++) {
         if ((word >= WAIT_FOR_MAGIC_LOOPS) && (extra_wait != 0))
             extra_wait--;  // Bound the extended wait in all cases
-        // A 16-bit Amiga reply may begin in the low 16 bits (Example 2)
-        if (word & 1) {
+        if (bus16) {
+            /*
+             * One ROM bus cycle per read. Kicksmash starts driving the
+             * reply at the end of the first read cycle it sees, which is
+             * too soon after for the second half of a 32-bit read.
+             */
+            val = *VADDR16(rom_base + 0x1110); // remote addr 0x0888
+        } else if (word & 1) {
+            // A 16-bit Amiga reply may begin in the low 16 bits (Example 2)
             val = (uint16_t) val32;
         } else {
             val32 = *VADDR32(rom_base + 0x1110); // remote addr 0x0444 or 0x0888
@@ -428,34 +445,58 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
                              (replymax < replylen) ? replymax : replylen;
         uint16_t *rbuf = replybuf;
         uint32_t  v32  = val32;
-        uint      odd  = word & 1;  // Low 16 bits of v32 are next
+        uint      odd  = bus16 ? 0 : (word & 1);  // Low 16 bits of v32 next
+        /*
+         * A read on a 32-bit ROM bus gets two reply words, so odd
+         * alternates. On a 16-bit ROM bus, each read gets one reply word,
+         * so odd stays 0 and every word is read.
+         */
+        const uint odd_step = !bus16;
         uint16_t  v;
 
         /* Reply data which fits in the caller's buffer */
-        for (pos = 0; pos < replymin; pos += 2) {
-            if (odd) {
-                v = (uint16_t) v32;
-            } else {
-                v32 = *VADDR32(rom_base);
-                v = v32 >> 16;
-            }
-            odd ^= 1;
+        if (bus16) {
+            /* One 16-bit read per reply word */
+            for (pos = 0; pos < replymin; pos += 2) {
+                v = *VADDR16(rom_base);
 #ifdef SM_MSG_DEBUG
-            *(dptr++) = v;
+                *(dptr++) = v;
 #endif
-            *(rbuf++) = v;
+                *(rbuf++) = v;
+            }
+        } else {
+            for (pos = 0; pos < replymin; pos += 2) {
+                if (odd) {
+                    v = (uint16_t) v32;
+                } else {
+                    v32 = *VADDR32(rom_base);
+                    v = v32 >> 16;
+                }
+                odd ^= 1;
+#ifdef SM_MSG_DEBUG
+                *(dptr++) = v;
+#endif
+                *(rbuf++) = v;
+            }
         }
 
         /* Discard data which doesn't fit, and padding to a 32-bit boundary */
         for (; pos < replyround; pos += 2) {
+            /*
+             * A 16-bit read at rom_base + 2 gets the low 16 bits on a
+             * 32-bit ROM bus, which is all that is used by the CRC code
+             * below if the last discarded word was in the high 16 bits.
+             */
             if (!odd)
-                v32 = *VADDR32(rom_base);
-            odd ^= 1;
+                v32 = *VADDR16(rom_base + 2);
+            odd ^= odd_step;
         }
 
         /* CRC high and low 16 bits */
         for (pos = 0; pos < 2; pos++) {
-            if (odd) {
+            if (bus16) {
+                v = *VADDR16(rom_base);
+            } else if (odd) {
                 v = (uint16_t) v32;
             } else {
                 v32 = *VADDR32(rom_base);

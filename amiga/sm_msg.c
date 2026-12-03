@@ -205,6 +205,41 @@ send_cmd_retry(uint16_t cmd, void *arg, uint16_t arglen,
 }
 
 /*
+ * sm_rom_bus_detect
+ * -----------------
+ * Determine whether the Kickstart ROM is on a 16-bit data bus, which
+ * changes how messages are sent to Kicksmash (see sm_rom_bus16 and
+ * smash_cmd_shift). A 68000
+ * or 68010 is always in a 16-bit Amiga (A500, A600, A2000). A 68020 or
+ * later CPU might be on an accelerator in one of those, so the method
+ * which gets a reply from Kicksmash is used. If neither gets a reply,
+ * 32-bit is assumed.
+ */
+void
+sm_rom_bus_detect(void)
+{
+    uint rlen;
+
+    sm_rom_bus16 = 1;     // ROM A0 is CPU A1
+    smash_cmd_shift = 1;
+    if (cpu_type < 68020)
+        return;
+
+    sm_rom_bus16 = 0;     // ROM A0 is CPU A2
+    smash_cmd_shift = 2;
+    if (send_cmd(KS_CMD_NOP, NULL, 0, NULL, 0, &rlen) == 0)
+        return;
+
+    sm_rom_bus16 = 1;
+    smash_cmd_shift = 1;
+    if (send_cmd(KS_CMD_NOP, NULL, 0, NULL, 0, &rlen) == 0)
+        return;
+
+    sm_rom_bus16 = 0;     // No reply either way
+    smash_cmd_shift = 2;
+}
+
+/*
  * msg_init
  * --------
  * Initializes the KickSmash message interface.

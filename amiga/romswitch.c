@@ -836,14 +836,14 @@ bank_reboot_core(uint16_t bank)
      * cache lines are not used after reset.
      */
     if ((cpu_type == 68040) || (cpu_type == 68060)) {
-        __asm volatile("cpusha %%bc\n\t"
+        __asm volatile(".word 0xf4f8\n\t"        // cpusha bc
                        "moveq #0,%%d0\n\t"
-                       "movec %%d0,%%cacr\n\t"
-                       "cinva %%bc"
+                       ".long 0x4e7b0002\n\t"    // movec d0,cacr
+                       ".word 0xf4d8"             // cinva bc
                        ::: "d0", "memory");
     } else if ((cpu_type == 68020) || (cpu_type == 68030)) {
         __asm volatile("move.l #0x0808,%%d0\n\t"  // Clear I and D caches,
-                       "movec %%d0,%%cacr"        // and disable them
+                       ".long 0x4e7b0002"         // movec d0,cacr: and disable
                        ::: "d0", "memory");
     }
 
@@ -2408,6 +2408,7 @@ main_func(void)
 
     cpu_control_init();
     sm_msg_copy_to_ram();
+    sm_rom_bus_detect();  // 16-bit or 32-bit ROM bus for KickSmash messages
 
     init_screen();
     draw_page();

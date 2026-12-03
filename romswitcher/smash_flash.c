@@ -57,6 +57,7 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
     uint     num_addr;
     uint     pos;
     int      rc;
+    uint     shift = sm_rom_bus16 ? 1 : smash_cmd_shift;  // ROM A0 = CPU A1
 
     rc = send_cmd_core(cmd, arg, argsize, addrs, sizeof (addrs), &num_addr);
     if (rc != 0)
@@ -75,13 +76,28 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
 
     cia_spin(CIA_USEC(20));
 
-    addr = ROM_BASE + ((addrs[0] << smash_cmd_shift) & 0x7ffff);
-    (void) *VADDR32(addr);  // Generate OE strobe to kick off DMA
+    /*
+     * On a 16-bit ROM bus (sm_rom_bus16), each address must be generated
+     * with a single 16-bit read: a 32-bit read would be split into two
+     * ROM bus cycles, giving the flash an extra cycle.
+     */
+    addr = ROM_BASE + ((addrs[0] << shift) & 0x7ffff);
+    if (sm_rom_bus16)
+        (void) *VADDR16(addr);  // Generate OE strobe to kick off DMA
+    else
+        (void) *VADDR32(addr);  // Generate OE strobe to kick off DMA
     cia_spin(CIA_USEC(1));
 
     for (pos = 0; pos < num_addr; pos++) {
-        uint32_t addr = ROM_BASE + ((addrs[pos] << smash_cmd_shift) & 0x7ffff);
-        uint32_t val = *VADDR32(addr);  // Generate address on the bus
+        uint32_t addr = ROM_BASE + ((addrs[pos] << shift) & 0x7ffff);
+        uint32_t val;
+        if (sm_rom_bus16) {
+            val = *VADDR16(addr);  // Generate address on the bus
+            if (val == 0xffff)
+                val = 0xffffffff;
+        } else {
+            val = *VADDR32(addr);  // Generate address on the bus
+        }
         if ((pos == 0) && (val == 0xffffffff)) {
             if (retry++ > 5) {
                 rc = MSG_STATUS_NO_REPLY;  // Timed out waiting for Kicksmash

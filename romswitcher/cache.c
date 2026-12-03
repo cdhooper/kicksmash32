@@ -69,6 +69,9 @@ CacheControl(uint32_t cache_bits, uint32_t cache_mask)
     uint32_t cacr_bits;
     uint32_t return_cacr;
 
+    if (cpu_type < 68020)
+        return (0);  // 68000 and 68010 have no CACR (and no caches)
+
     old_cacr = cpu_get_cacr();
     switch (cpu_type) {
         default:

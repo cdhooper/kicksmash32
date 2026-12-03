@@ -8,6 +8,7 @@ AMIGA_GCC ?= /opt/amiga
 AMIGA_NDK ?= /opt/amiga
 
 PROGROM	 := switcher.rom
+PROGROM512 := switcher512.rom
 PROG     := switcher
 
 OBJDIR   := objs
@@ -21,7 +22,7 @@ SRCS     := main.c autoconfig.c cache.c keyboard.c pcmds.c \
 	    vectors.c mouse.c draw.c intuition.c gadget.c \
 	    testdraw.c testgadget.c audio.c $(MED_SRCS) \
 	    $(AM)/romswitch.c $(AM)/cpu_control.c $(AM)/sm_msg.c \
-	    $(AM)/sm_msg_core.c smash.c smash_flash.c
+	    $(AM)/sm_msg_core.c smash.c smash_flash.c get_cpu.c
 ADDOBJS  :=
 #ADDOBJS  := $(OBJDIR)/audio0.o
 
@@ -37,7 +38,7 @@ GCC_VER := $(shell $(CC) -dumpversion 2>/dev/null)
 CFLAGS  := -Wall -Wextra -Wno-pointer-sign -Wno-format -Wno-strict-aliasing
 CFLAGS  += -Wno-sign-compare -fomit-frame-pointer
 CFLAGS  += -fno-delete-null-pointer-checks
-CFLAGS  += -fbaserel -resident -mcpu=68060 -msoft-float
+CFLAGS  += -fbaserel -resident -m68000 -mtune=68020-60 -msoft-float
 CFLAGS  += -DROMFS -DSTANDALONE -DEMBEDDED_CMD -DAMIGA
 CFLAGS  += -DHAVE_SPACE_PHYS
 CFLAGS  += -DRAM_BASE=0x00000000
@@ -104,7 +105,7 @@ ifeq (, $(wildcard $(CC)))
 $(error "No $(CC) found: set AMIGA_GCC to your toolchain prefix")
 endif
 
-all: $(PROGROM)
+all: $(PROGROM) $(PROGROM512)
 	@:
 
 dis:
@@ -140,6 +141,10 @@ $(OBJDIR)/sm_msg.o $(OBJDIR)/sm_msg_core.o $(OBJDIR)/smash_flash.o: $(AM)/cpu_co
 $(MED_OBJS): med_cmdline.h med_cmds.h med_main.h med_readline.h pcmds.h
 $(MED_OBJS):: CFLAGS += -Wno-unused-parameter
 
+# get_cpu.c is only top-level assembly with explicitly sized branches,
+# assembled for the 68060 so that MOVEC instructions can be written as such.
+$(OBJDIR)/get_cpu.o: CFLAGS += -mcpu=68060
+
 $(OBJS): Makefile | $(OBJDIR)
 	@echo Building $@
 	$(QUIET)$(CC) $(CFLAGS) -c $(filter-out ../fw/version.c,$(filter %.c,$^)) -Wa,-a,-ad >$(@:.o=.lst) -o $@
@@ -165,6 +170,15 @@ $(PROGROM): $(PROG) $(DEHUNK)
 	@echo Building $@
 #	$(QUIET)$(LD) $(filter %.o,$^) $(LDFLAGS) -Map=$(OBJDIR)/$@.map > $(OBJDIR)/$@.lst -o $@ -Trom.ld
 	$(QUIET)$(DEHUNK) $(PROG) $@ $(VERBOSE)
+
+#
+# A full 512K image ends with the interrupt vector numbers which the 68000
+# reads from ROM on Amigas which don't autovector interrupts in hardware
+# (A1000, A500, A2000).
+#
+$(PROGROM512): $(PROG) $(DEHUNK)
+	@echo Building $@
+	$(QUIET)$(DEHUNK) -r $(PROG) $@ $(VERBOSE)
 
 $(DEHUNK): dehunk.c
 	$(HOSTCC) -o $@ $?
