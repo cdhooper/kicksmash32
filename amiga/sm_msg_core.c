@@ -290,22 +290,58 @@ static uint16_t *dptr;
 #endif
 
 /*
- * sm_recv_reply
+ * Reply magic as it is sent by Kicksmash. On a 32-bit ROM bus, Kicksmash
+ * drives sm_magic[0] and [2] in the high 16 bits and sm_magic[1] and [3]
+ * in the low 16 bits.
+ */
+#define SM_MAGIC0 0x0204   // Decimal 516
+#define SM_MAGIC1 0x1017   // Decimal 4119
+#define SM_MAGIC2 0x0119   // Decimal 281
+#define SM_MAGIC3 0x0117   // Decimal 279
+#define SM_MAGIC01 (((uint32_t) SM_MAGIC0 << 16) | SM_MAGIC1)
+#define SM_MAGIC23 (((uint32_t) SM_MAGIC2 << 16) | SM_MAGIC3)
+
+#define WAIT_FOR_MAGIC_LOOPS 128
+
+/* A uint32_t which may be stored at any address in the caller's buffer */
+typedef uint32_t __attribute__((may_alias)) sm_u32_t;
+typedef uint16_t __attribute__((may_alias)) sm_u16_t;
+
+/*
+ * sm_reply_wait
  * -------------
+ * Waits after a read which did not continue the reply magic. The wait
+ * grows with the number of reads so far, then continues in bounded steps
+ * of extra_wait (an extended wait for a slow reply).
+ */
+static inline __attribute__((always_inline)) void
+sm_reply_wait(uint word, uint *extra_wait)
+{
+    if (word < WAIT_FOR_MAGIC_LOOPS) {
+        cia_spin(word);
+    } else {
+        /* Extended wait for a slow reply */
+        uint ticks = (*extra_wait < WAIT_FOR_MAGIC_LOOPS) ?
+                     *extra_wait : WAIT_FOR_MAGIC_LOOPS;
+        cia_spin(ticks);
+        *extra_wait -= ticks;
+    }
+}
+
+/*
+ * sm_recv_reply16
+ * ---------------
  * Receives the reply magic, length, status, data, and CRC of a KickSmash
- * reply. bus16 is non-zero when the Kickstart ROM is on a 16-bit data bus,
- * where each read gets one reply word. On a 32-bit ROM bus, each 32-bit
- * read gets two reply words. The caller passes a constant bus16, so that
- * the compiler drops the code for the other bus width.
+ * reply on a 16-bit ROM bus, where each read gets one reply word.
  *
  * replylen is set to the reply length from Kicksmash, crc to the CRC of the
  * reply length and status, and replycrc to the CRC sent by Kicksmash.
  * Returns the reply status.
  */
 static inline __attribute__((always_inline)) uint
-sm_recv_reply(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
-              uint *replyalen, uint32_t rombase_value, uint *replylen_p,
-              uint32_t *crc_p, uint32_t *replycrc_p, const uint bus16)
+sm_recv_reply16(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
+                uint *replyalen, uint32_t rombase_value, uint *replylen_p,
+                uint32_t *crc_p, uint32_t *replycrc_p)
 {
     uint      pos;
     uint      word;
@@ -316,44 +352,21 @@ sm_recv_reply(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
     uint32_t  crc = 0;
     uint32_t  replycrc = 0;
     uint16_t  val;
-    uint32_t  val32 = 0;
-    uint16_t  sm_magic[] = { 0x0204, 0x1017, 0x0119, 0x0117 };  // on stack
-    //        Decimal        516     4119    281     279
+    uint16_t  sm_magic[] = { SM_MAGIC0, SM_MAGIC1, SM_MAGIC2, SM_MAGIC3 };
+    uint      extra_wait = SMASH_REPLY_WAIT;
+    uint      got_magic = 0;
 
-    /*
-     * Find reply magic, length, and status.
-     *
-     * The below code must handle both a 32-bit reply and a 16-bit reply
-     * where data begins in the lower 16 bits.
-     *
-     *            hi16bits lo16bits hi16bits lo16bits hi16bits lo16bits
-     * Example 1: 0x1017   0x0204   0x0117   0x0119   len      status
-     * Example 2: ?        0x1017   0x0204   0x0117   0x0119   len
-     */
-#define WAIT_FOR_MAGIC_LOOPS 128
-    uint extra_wait = SMASH_REPLY_WAIT;
-    uint got_magic = 0;
+    /* Find reply magic, length, and status */
     for (word = 0; (word < WAIT_FOR_MAGIC_LOOPS) || (extra_wait != 0);
          word++) {
         if ((word >= WAIT_FOR_MAGIC_LOOPS) && (extra_wait != 0))
             extra_wait--;  // Bound the extended wait in all cases
-        if (bus16) {
-            /*
-             * One ROM bus cycle per read. Kicksmash starts driving the
-             * reply at the end of the first read cycle it sees, which is
-             * too soon after for the second half of a 32-bit read.
-             */
-            val = *VADDR16(rom_base + 0x1110); // remote addr 0x0888
-        } else if (word & 1) {
-            // A 16-bit Amiga reply may begin in the low 16 bits (Example 2)
-            val = (uint16_t) val32;
-        } else {
-            val32 = *VADDR32(rom_base + 0x1110); // remote addr 0x0444 or 0x0888
-#ifdef SM_MSG_DEBUG
-            *VADDR32(0x77780 + word * 2) = val32;
-#endif
-            val = val32 >> 16;
-        }
+        /*
+         * One ROM bus cycle per read. Kicksmash starts driving the
+         * reply at the end of the first read cycle it sees, which is
+         * too soon after for the second half of a 32-bit read.
+         */
+        val = *VADDR16(rom_base + 0x1110); // remote addr 0x0888
         if ((flag_debug > 2) && (replybuf != NULL) && (word < (replymax / 2))) {
             replybuf[word] = val;  // Just for debug on failure (-d flag)
         }
@@ -362,17 +375,8 @@ sm_recv_reply(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
             if (val != sm_magic[magic]) {
                 /* This word might begin a new magic sequence */
                 magic = (val == sm_magic[0]) ? 1 : 0;
-                if (magic == 0) {
-                    if (word < WAIT_FOR_MAGIC_LOOPS) {
-                        cia_spin(word);
-                    } else {
-                        /* Extended wait for a slow reply */
-                        uint ticks = (extra_wait < WAIT_FOR_MAGIC_LOOPS) ?
-                                     extra_wait : WAIT_FOR_MAGIC_LOOPS;
-                        cia_spin(ticks);
-                        extra_wait -= ticks;
-                    }
-                }
+                if (magic == 0)
+                    sm_reply_wait(word, &extra_wait);
                 continue;
             }
         } else if (magic < ARRAY_SIZE(sm_magic) + 1) {
@@ -404,13 +408,6 @@ sm_recv_reply(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
     if (replyalen != NULL)
         *replyalen = replylen;
 
-#ifdef SM_MSG_DEBUG
-    dptr = (uint16_t *) ADDR16(0x77700);
-    for (pos = 0; pos < ARRAY_SIZE(sm_magic); pos++)
-        *(dptr++) = sm_magic[pos];
-    *(dptr++) = replylen;
-    *(dptr++) = replystatus;
-#endif
     replyround = (replylen + 3) & ~3;  // Round up reply length to long
 
     if ((replybuf != NULL) && (replyround > replymax)) {
@@ -424,102 +421,158 @@ sm_recv_reply(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
 
     /*
      * Response is valid so far; read data, which is padded to a 32-bit
-     * boundary, then the 32-bit CRC. A reply which began in the low 16 bits
-     * of a read (16-bit Amiga) stays that way, so take every value 16 bits
-     * at a time.
+     * boundary, then the 32-bit CRC.
      */
     {
         /*
-         * This loop runs with the CPU caches disabled, so keep its state
+         * This code runs with the CPU caches disabled, so keep its state
          * in registers: use locals which do not have their address taken
-         * (val does, for the CRC), and separate loops for data, padding,
-         * and CRC rather than per-word tests of which part is being read.
+         * (val does, for the CRC).
          */
         uint      replymin = (replybuf == NULL) ? 0 :
                              (replymax < replylen) ? replymax : replylen;
         uint16_t *rbuf = replybuf;
-        uint32_t  v32  = val32;
-        uint      odd  = word & 1;  // Low 16 bits of v32 are next
-        uint16_t  v;
 
-        if (bus16) {
-            /*
-             * On a 16-bit ROM bus, each read gets one reply word.
-             */
-            /* Reply data which fits in the caller's buffer */
-            for (pos = 0; pos < replymin; pos += 2) {
-                v = *VADDR16(rom_base);
-#ifdef SM_MSG_DEBUG
-                *(dptr++) = v;
-#endif
-                *(rbuf++) = v;
-            }
+        /* Reply data which fits in the caller's buffer */
+        for (pos = 0; pos < replymin; pos += 2)
+            *(rbuf++) = *VADDR16(rom_base);
 
-            /* Discard data which doesn't fit, and padding */
-            for (; pos < replyround; pos += 2)
-                (void) *VADDR16(rom_base + 2);
+        /* Discard data which doesn't fit, and padding */
+        for (; pos < replyround; pos += 2)
+            (void) *VADDR16(rom_base + 2);
 
-            /* CRC high and low 16 bits */
-            for (pos = 0; pos < 2; pos++) {
-                v = *VADDR16(rom_base);
-#ifdef SM_MSG_DEBUG
-                *(dptr++) = v;
-#endif
-                replycrc = (replycrc << 16) | v;
-            }
-        } else {
-            /*
-             * On a 32-bit ROM bus, a read gets two reply words, so odd
-             * alternates.
-             */
-            /* Reply data which fits in the caller's buffer */
-            for (pos = 0; pos < replymin; pos += 2) {
-                if (odd) {
-                    v = (uint16_t) v32;
-                } else {
-                    v32 = *VADDR32(rom_base);
-                    v = v32 >> 16;
-                }
-                odd ^= 1;
-#ifdef SM_MSG_DEBUG
-                *(dptr++) = v;
-#endif
-                *(rbuf++) = v;
-            }
-
-            /*
-             * Discard data which doesn't fit, and padding to a 32-bit
-             * boundary.
-             */
-            for (; pos < replyround; pos += 2) {
-                /*
-                 * A 16-bit read at rom_base + 2 gets the low 16 bits on a
-                 * 32-bit ROM bus, which is all that is used by the CRC code
-                 * below if the last discarded word was in the high 16 bits.
-                 */
-                if (!odd)
-                    v32 = *VADDR16(rom_base + 2);
-                odd ^= 1;
-            }
-
-            /* CRC high and low 16 bits */
-            for (pos = 0; pos < 2; pos++) {
-                if (odd) {
-                    v = (uint16_t) v32;
-                } else {
-                    v32 = *VADDR32(rom_base);
-                    v = v32 >> 16;
-                }
-                odd ^= 1;
-#ifdef SM_MSG_DEBUG
-                *(dptr++) = v;
-#endif
-                replycrc = (replycrc << 16) | v;
-            }
-        }
+        /* CRC high and low 16 bits */
+        replycrc = *VADDR16(rom_base);
+        replycrc = (replycrc << 16) | *VADDR16(rom_base);
     }
     *replycrc_p = replycrc;
     return (replystatus);
+}
+
+/*
+ * sm_recv_reply32
+ * ---------------
+ * Receives the reply magic, length, status, data, and CRC of a KickSmash
+ * reply on a 32-bit ROM bus. Kicksmash always aligns the reply magic,
+ * length + status, data, and CRC to 32 bits, so every read gets two
+ * reply words, the first in the high 16 bits.
+ *
+ * replylen is set to the reply length from Kicksmash, crc to the CRC of the
+ * reply length and status, and replycrc to the CRC sent by Kicksmash.
+ * Returns the reply status.
+ */
+static inline __attribute__((always_inline)) uint
+sm_recv_reply32(uintptr_t rom_base, void *replybuf, uint replymax,
+                uint *replyalen, uint32_t rombase_value, uint *replylen_p,
+                uint32_t *crc_p, uint32_t *replycrc_p)
+{
+    uint      count;
+    uint      word;
+    uint      magic = 0;
+    uint      replylen;
+    uint      replyround;
+    uint32_t  val32 = 0;
+    uint32_t  hdr;
+    uint      extra_wait = SMASH_REPLY_WAIT;
+    uint      got_magic = 0;
+
+    /* Find reply magic, then length + status */
+    for (word = 0; (word < WAIT_FOR_MAGIC_LOOPS) || (extra_wait != 0);
+         word++) {
+        if ((word >= WAIT_FOR_MAGIC_LOOPS) && (extra_wait != 0))
+            extra_wait--;  // Bound the extended wait in all cases
+        val32 = *VADDR32(rom_base + 0x1110); // remote addr 0x0444
+        if ((flag_debug > 2) && (replybuf != NULL) &&
+            (word < (replymax / 4))) {
+            /* Just for debug on failure (-d flag) */
+            ((sm_u32_t *) replybuf)[word] = val32;
+        }
+
+        if (magic == 0) {
+            if (val32 == SM_MAGIC01) {
+                magic = 1;
+                continue;
+            }
+        } else if (magic == 1) {
+            if (val32 == SM_MAGIC23) {
+                magic = 2;
+                continue;
+            }
+            /* This value might begin a new magic sequence */
+            if (val32 == SM_MAGIC01)
+                continue;
+            magic = 0;
+        } else {
+            /* Reply length in high 16 bits, status in low 16 bits */
+            got_magic = 1;
+            break;
+        }
+        sm_reply_wait(word, &extra_wait);
+    }
+
+    if (!got_magic) {
+        /* Did not see reply magic */
+        *replylen_p = 0;
+        if (replyalen != NULL) {
+            *replyalen = word * 4;
+            if (*replyalen > replymax)
+                *replyalen = replymax;
+        }
+        rom_wait_recover(rombase_value);  // Wait until ROM is accessible again
+        return (MSG_STATUS_NO_REPLY);
+    }
+
+    hdr = val32;  // Memory order (68K): length, then status
+    *crc_p = crc32(0, &hdr, sizeof (hdr));
+    replylen = val32 >> 16;
+    *replylen_p = replylen;
+
+    if (replyalen != NULL)
+        *replyalen = replylen;
+
+    replyround = (replylen + 3) & ~3;  // Round up reply length to long
+
+    if ((replybuf != NULL) && (replyround > replymax)) {
+        if (replyalen != NULL) {
+            *replyalen = replylen;
+            if (*replyalen > replymax)
+                *replyalen = replymax;
+        }
+        return (MSG_STATUS_BAD_LENGTH);
+    }
+
+    /*
+     * Response is valid so far; read data, which is padded to a 32-bit
+     * boundary, then the 32-bit CRC. Data is read 32 bits at a time.
+     * Callers may rely on their buffer past the reply data (rounded up
+     * to 16 bits) being left alone, so the padding is not stored.
+     */
+    count = replyround / 4;
+    if (replybuf != NULL) {
+        /* replyround <= replymax was checked above, so replylen fits */
+        sm_u32_t *rbuf = replybuf;
+        uint      tail = replylen & 3;
+        uint      full = replylen / 4;
+
+        count -= full;
+        for (; full != 0; full--)
+            *(rbuf++) = *VADDR32(rom_base);
+        if (tail != 0) {
+            /* Last 1 to 3 bytes of data, then padding */
+            uint32_t  v32 = *VADDR32(rom_base);
+            sm_u16_t *rbuf16 = (sm_u16_t *) rbuf;
+
+            count--;
+            *(rbuf16++) = v32 >> 16;
+            if (tail == 3)
+                *rbuf16 = (uint16_t) v32;
+        }
+    }
+    for (; count != 0; count--)
+        (void) *VADDR32(rom_base);
+    *replycrc_p = *VADDR32(rom_base);
+
+    return ((uint16_t) val32);  // Reply status
 }
 
 /*
@@ -578,7 +631,7 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
               void *reply, uint replymax, uint *replyalen)
 {
     const uintptr_t rom_base = SM_ROM_BASE;
-    uint32_t  crc;
+    uint32_t  crc = 0;
     uint32_t  replycrc = 0;
     uint      replylen = 0;
     uint      replystatus;
@@ -586,21 +639,21 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
     uint32_t  rombase_value = *VADDR32(rom_base);
 
     /*
-     * Each case expands sm_send_msg() and sm_recv_reply() for one ROM bus
+     * Each case expands sm_send_msg() and sm_recv_reply16/32() for one ROM bus
      * width, so the shift and the bus width are constants within them.
      */
     if (smash_cmd_shift == 1) {
         (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 1);
         sm_start_reply(rom_base, arglen, replymax);
-        replystatus = sm_recv_reply(rom_base, reply, replymax, replyalen,
-                                    rombase_value, &replylen, &crc,
-                                    &replycrc, 1);
+        replystatus = sm_recv_reply16(rom_base, reply, replymax, replyalen,
+                                      rombase_value, &replylen, &crc,
+                                      &replycrc);
     } else {
         (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 2);
         sm_start_reply(rom_base, arglen, replymax);
-        replystatus = sm_recv_reply(rom_base, reply, replymax, replyalen,
-                                    rombase_value, &replylen, &crc,
-                                    &replycrc, 0);
+        replystatus = sm_recv_reply32(rom_base, reply, replymax, replyalen,
+                                      rombase_value, &replylen, &crc,
+                                      &replycrc);
     }
 
     /* Cleanup */
