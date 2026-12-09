@@ -2820,14 +2820,31 @@ get_kicksmash_mode(void)
     strcpy(cmd, "prom mode");
     if (send_cmd(cmd))
         exit(1); // "timeout" was reported in this case
-    if (recv_output(cmd_output, sizeof (cmd_output), &rxcount, 100))
+    if (recv_output(cmd_output, sizeof (cmd_output) - 1, &rxcount, 100))
         exit(1); // "timeout" was reported in this case
     if (rxcount == 0)
         errx(EXIT_FAILURE, "Kicksmash receive timeout");
+    cmd_output[sizeof (cmd_output) - 1] = '\0';
     if ((sscanf(cmd_output, "%u%n", &kicksmash_mode, &rxcount) != 1) ||
         (rxcount == 0) ||
         ((cmd_output[rxcount] != ' ') && (cmd_output[rxcount] != '\0'))) {
         errx(EXIT_FAILURE, "Bad response from Kicksmash: \"%s\"", cmd_output);
+    }
+
+    /*
+     * In auto mode, firmware reports the mode it actually selected in
+     * parentheses, such as "3 = auto (16-bit low)". A Kicksmash16, or a
+     * Kicksmash32 in a 16-bit Amiga, resolves auto to 16-bit low, which
+     * needs a different byte order than 32-bit. Older firmware omits the
+     * parenthesized mode; auto is then treated as 32-bit, as before.
+     */
+    if (kicksmash_mode == KICKSMASH_MODE_AUTO) {
+        if (strstr(cmd_output, "(16-bit low)") != NULL)
+            kicksmash_mode = KICKSMASH_MODE_16;
+        else if (strstr(cmd_output, "(32-bit swap)") != NULL)
+            kicksmash_mode = KICKSMASH_MODE_32SWAP;
+        else if (strstr(cmd_output, "(32-bit)") != NULL)
+            kicksmash_mode = KICKSMASH_MODE_32;
     }
 }
 

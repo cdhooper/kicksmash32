@@ -12,6 +12,7 @@ KickSmash has been tested in many different Amiga system types (3000,
     other side to a component on the motherboard. The Dupont connetor
     would then attach to the KBRST pin on KickSmash.
 
+    Amiga 500:    use JP1 near NE555 U42
     Amiga 1200:   use R116 top (side facing U4 Lisa). This is _RST.
     Amiga 3000:   use RP701 pin 6 or U713 pin 1.
                   For U713, pin 1 is the chip leg at the notch end --

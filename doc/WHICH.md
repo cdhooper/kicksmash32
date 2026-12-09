@@ -12,7 +12,7 @@ there were, but I certainly didn't expect this many.
 | A3000       | KickSmash 32          | 19.05 mm (est.) | Older A3000s require ROM Tower adapter https://github.com/cdhooper/amiga_rombankswitcher_a3000_romtower |
 | ReA3000     | KickSmash 32          | 19.00 mm (exact) | 42-pin sockets, A20 & A21 not connected to bus |
 | A4000       | KickSmash 32          | 19.05 mm (est.) | |
-| A3000T      | KickSmash 3KT         | 21.38 mm (est.)  | hostsmash -s 1032 |
+| A3000T      | KickSmash 3KT         | 21.38 mm (est.)  | hostsmash -s 1032 --  	D0-D15 ROM is on right. |
 | AA3000+     | KickSmash 3KT         | 21.40 mm (exact) | |
 | A4000CR     | KickSmash 4KCR        | 55.56 mm (est.)  | D0-D15 ROM is on top, 40-pin sockets |
 | ReA4000CR   | KickSmash 4KCR        | 55.40 mm (exact) | D0-D15 ROM is on top, 42-pin sockets |
