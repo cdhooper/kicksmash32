@@ -11,15 +11,15 @@ else
 VERSION := $(VER)
 endif
 
-all: build-sw build-fw build-amiga build-romswitcher build-smasherfw
-clean: clean-sw clean-fw clean-amiga clean-romswitcher clean-smasherfw
+all: build-sw build-fw build-amiga build-romswitcher build-smasherfw build-smashdiag
+clean: clean-sw clean-fw clean-amiga clean-romswitcher clean-smasherfw clean-smashdiag
 
-build-fw build-amiga build-sw build-romswitcher build-smasherfw:
+build-fw build-amiga build-sw build-romswitcher build-smasherfw build-smashdiag:
 	@echo
 	@echo "* Building in $(@:build-%=%)"
 	@$(MAKE) -C $(@:build-%=%) all
 
-clean-sw clean-fw clean-amiga clean-romswitcher clean-smasherfw:
+clean-sw clean-fw clean-amiga clean-romswitcher clean-smasherfw clean-smashdiag:
 	@echo
 	@echo "* Cleaning in $(@:clean-%=%)"
 	@$(MAKE) -C $(@:clean-%=%) clean-all
@@ -77,6 +77,10 @@ $(eval $(call RELEASE_IT,amiga/SmashTool_HiRes.info,amiga/SmashTool_HiRes.info))
 $(eval $(call RELEASE_IT,amiga/romswitch,amiga/romswitch))
 $(eval $(call RELEASE_IT,romswitcher/switcher.rom,amiga/switcher.rom))
 $(eval $(call RELEASE_IT,romswitcher/switcher512.rom,amiga/switcher512.rom))
+$(eval $(call RELEASE_IT,smashdiag/smashdiag.rom,smashdiag/smashdiag.rom))
+$(eval $(call RELEASE_IT,smashdiag/smashdiag.lst,smashdiag/smashdiag.lst))
+$(eval $(call RELEASE_IT,smashdiag/smashdecode.py,smashdiag/smashdecode.py))
+$(eval $(call RELEASE_IT,smashdiag/smashrundiag.py,smashdiag/smashrundiag.py))
 $(eval $(call RELEASE_IT,README.md,README.md))
 $(eval $(call RELEASE_IT,LICENSE.md,LICENSE.md))
 $(foreach DOC,$(wildcard doc/*.txt doc/*.md),$(eval $(call RELEASE_IT,$(DOC),$(DOC))))
@@ -130,4 +134,4 @@ $(RELEASE_DIRS):
 # These are built by the amiga sub-make via build-amiga.
 amiga/smash amiga/smashftp amiga/romswitch: ;
 
-.PHONY: build-sw build-fw build-amiga build-smasherfw clean-sw clean-fw clean-smasherfw clean-amiga all clean release populating
+.PHONY: build-sw build-fw build-amiga build-smasherfw build-smashdiag clean-sw clean-fw clean-smasherfw clean-amiga clean-smashdiag all clean release populating

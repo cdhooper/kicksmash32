@@ -10,6 +10,7 @@ Features include:
 * Configurable ROM bank switching on long reboot or cold power-on
 * Optional host file service to the Amiga over the USB-C link (smashfs and smashftp)
 * Optional host network sharing to the Amiga (smashnet.device)
+* Dead Amiga diagnostic using smashdiag
 
 <IMG SRC="photos/2024_11_07_kicksmash32_rev5_profile_view_2.jpg" WIDTH="50%">
 
@@ -96,5 +97,6 @@ for additional information (any txt file). Here are some:
 * [AmigaOS SmashFS](doc/sw_smashfs.txt)
 * [AmigaOS SmashFS for Kickstart ROM](doc/sw_smashfsrom.txt)
 * [AmigaOS SmashFTP](doc/sw_smashftp.txt)
+* [Smashdiag](doc/smashdiag.md)
 * [USB Cable options](doc/usb_cables.txt)
 * [Windows Notes](doc/windows_notes.txt)

@@ -73,3 +73,6 @@ todo.txt
 CLAUDE.md
 program_board.sh
 all_serials.ods
+smashdiag/trace_*
+smashdiag/__pycache__
+smashdiag/smashdiag.lst
