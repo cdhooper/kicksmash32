@@ -150,12 +150,15 @@ gpio_setv(uint32_t GPIOx, uint16_t GPIO_Pins, int value)
 /*
  * oe_input
  * --------
- * Return the current value of the SOCKET_OE pin (either 0 or non-zero).
+ * Return the current value of the FILTER_OE pin (either 0 or non-zero).
+ * This is PA0 on all boards: OE# after the OE gate (Kicksmash32 rev 7+
+ * and Kicksmash16), or OE# direct from the Amiga (Kicksmash32 rev 6 and
+ * earlier). SOCKET_OE (PB15) only exists on newer boards.
  */
 static uint
 oe_input(void)
 {
-    return (GPIO_IDR(SOCKET_OE_PORT) & SOCKET_OE_PIN);
+    return (GPIO_IDR(FILTER_OE_PORT) & FILTER_OE_PIN);
 }
 
 /*
@@ -715,7 +718,7 @@ ks_reply(uint flags, uint status, uint rlen1, const void *rbuf1,
     }
 
     if (flags & KS_REPLY_WE)
-        oewe_output(1);  // Allow SOCKET_OE to drive WE
+        oewe_output(1);  // Allow FILTER_OE to drive WE
 
     if ((persist.sp_ee_mode == EE_MODE_32) ||
         (persist.sp_ee_mode == EE_MODE_32_SWAP)) {
@@ -737,7 +740,7 @@ ks_reply(uint flags, uint status, uint rlen1, const void *rbuf1,
             for (count = 0; dma_last == dma_left; count++) {
                 if (count > 100000) {
                     if (flags & KS_REPLY_WE)
-                        oewe_output(0);  // Disconnect SOCKET_OE from WE
+                        oewe_output(0);  // Disconnect FILTER_OE from WE
                     data_output_disable();
                     oe_output_disable();
 
@@ -752,7 +755,8 @@ ks_reply(uint flags, uint status, uint rlen1, const void *rbuf1,
                     goto oe_reply_end;
                 }
                 __asm__ volatile("dmb");
-                dma_left = dma_get_number_of_data(DMA1, DMA_CHANNEL5);
+                /* DMA2 (TIM5) is used in both 16-bit and 32-bit modes */
+                dma_left = dma_get_number_of_data(DMA2, DMA_CHANNEL5);
             }
         }
         dma_last = dma_left;
@@ -760,7 +764,7 @@ ks_reply(uint flags, uint status, uint rlen1, const void *rbuf1,
 
 oe_reply_end:
     if (flags & KS_REPLY_WE)
-        oewe_output(0);    // Disconnect SOCKET_OE from WE
+        oewe_output(0);    // Disconnect FILTER_OE from WE
 
     data_output_disable(); // Stop driving data lines
     oe_output_disable();   // Stop doing override of FLASH_OE
@@ -1326,7 +1330,7 @@ void
 msg_init(void)
 {
     /*
-     * Configure DMA on SOCKET_OE going low
+     * Configure DMA on FILTER_OE going low
      *
      * ---------------- STM32F1 Table 78 lists DMA1 channels ----------------
      * CH1      CH2       CH3       CH4       CH5        CH6       CH7
