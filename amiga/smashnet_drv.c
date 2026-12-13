@@ -106,6 +106,7 @@ drv_init(register struct SmashNetDevice *device __asm("d0"),
         goto fail;
     }
     cpu_control_init();  /* cpu_type */
+    sm_rom_bus_detect(); /* 16-bit or 32-bit ROM bus */
 
     context = smashnet_context_alloc();
     if (context == NULL) {

@@ -100,14 +100,6 @@ long_to_short_t long_to_short_bank[] = {
 
 #define MAX_CHUNK         (16 << 10)   // 16 KB
 
-typedef struct {
-    uint16_t cb_chipid;   // Chip id code
-    uint8_t  cb_bbnum;    // Boot block number (0=Bottom boot)
-    uint8_t  cb_bsize;    // Common block size in Kwords (typical 32K)
-    uint8_t  cb_ssize;    // Boot block sector size in Kwords (typical 4K)
-    uint8_t  cb_map;      // Boot block sector erase map
-} chip_blocks_t;
-
 extern uint flag_debug;
 static uint8_t flag_quiet = 0;
 static uint8_t *test_loopback_buf = NULL;
@@ -273,74 +265,6 @@ show_test_state(const char * const name, int state)
         return;
     }
     printf("FAIL\n");
-}
-
-typedef struct {
-    uint32_t ci_id;       // Vendor code
-    char     ci_dev[16];  // ID string for display
-} chip_ids_t;
-static const chip_ids_t chip_ids[] = {
-    { 0x000122D2, "M29F160FT" },   // AMD+others 2MB top boot
-    { 0x000122D8, "M29F160FB" },   // AMD+others 2MB bottom boot
-    { 0x000122D6, "M29F800FT" },   // AMD+others 1MB top boot
-    { 0x00012258, "M29F800FB" },   // AMD+others 1MB bottom boot
-    { 0x00012223, "M29F400FT" },   // AMD+others 512K top boot
-    { 0x000122ab, "M29F400FB" },   // AMD+others 512K bottom boot
-    { 0x000422d2, "M29F160TE" },   // Fujitsu 2MB top boot
-    { 0x000422D8, "M29F160TB" },   // Fujitsu 2MB bottom boot
-    { 0x00c222D6, "MX29F800CT" },  // Macronix 1MB top boot
-    { 0x00c22258, "MX29F800CB" },  // Macronix 1MB bottom boot
-    { 0x00c222c4, "MX29LV160CT" }, // Macronix 2MB top boot
-    { 0x00c22249, "MX29LV160CB" }, // Macronix 2MB bottom boot
-    { 0x002022cc, "M29F160BT" },   // ST-Micro 2MB top boot
-    { 0x0020224b, "M29F160BB" },   // ST-Micro 2MB bottom boot
-    { 0x002022c4, "M29W160ET" },   // ST-Micro 2MB top boot
-    { 0x00202249, "M29W160EB" },   // ST-Micro 2MB bottom boot
-    { 0x00000000, "Unknown" },     // Must remain last
-};
-
-static const chip_blocks_t chip_blocks[] = {
-    { 0x22D2, 31, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x22D8,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22D6, 15, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x2258,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22CC, 31, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x224B,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22C4, 15, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x2249,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x0000,  0, 32, 4, 0x1d },  // Default to bottom boot
-};
-
-static const chip_blocks_t *
-get_chip_block_info(uint32_t chipid)
-{
-    uint16_t cid = (uint16_t) chipid;
-    uint pos;
-
-    /* Search for exact match */
-    for (pos = 0; pos < ARRAY_SIZE(chip_blocks) - 1; pos++)
-        if (chip_blocks[pos].cb_chipid == cid)
-            break;
-
-    return (&chip_blocks[pos]);
-}
-
-static const char *
-ee_id_string(uint32_t id)
-{
-    uint pos;
-
-    for (pos = 0; pos < ARRAY_SIZE(chip_ids) - 1; pos++)
-        if (chip_ids[pos].ci_id == id)
-            break;
-
-    if (pos == ARRAY_SIZE(chip_ids) - 1) {
-        uint16_t cid = id & 0xffff;
-        for (pos = 0; pos < ARRAY_SIZE(chip_ids) - 1; pos++)
-            if ((chip_ids[pos].ci_id & 0xffff) == cid)
-                break;
-    }
-    return (chip_ids[pos].ci_dev);
 }
 
 static void __attribute__ ((noinline))
@@ -1252,16 +1176,20 @@ fail:
     return (rc);
 }
 
+/*
+ * smash_flash_id
+ * --------------
+ * Acquire the flash ID with flash_id(), reporting unexpected ID values and,
+ * with debug enabled, the raw ID data.
+ */
 static int
-flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
+smash_flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
 {
-    uint     is16 = 0;  // Flash is 16-bit
-    uint32_t data[32];
-    int rc = eflash_id_data(data, ARRAY_SIZE(data));
-    uint pos;
+    uint32_t *data = flash_diag.fd_id_data;
+    uint      pos;
+    int       rc;
 
-    *dev1 = 0;
-    *dev2 = 0;
+    rc = flash_id(dev1, dev2, mode);
 
 #ifdef DEBUG_FLASH_SEQUENCE
     if (flag_debug > 1) {
@@ -1272,85 +1200,35 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         }
     }
 #endif
-    if (flag_debug || rc) {
-        printf("rc=(%s)\n", smash_err(rc));
+    if (flag_debug || flash_diag.fd_id_rc_cmd || flash_diag.fd_id_rc_read) {
+        printf("rc=(%s)\n", smash_err(flash_diag.fd_id_rc_cmd ?
+                                       flash_diag.fd_id_rc_cmd :
+                                       flash_diag.fd_id_rc_read));
     }
+    if (flash_diag.fd_id_rc_cmd != 0)
+        return (rc);
 
-    if (rc == 0) {
-        /*
-         * Validation for a recognized flash device is done by
-         * get_chip_block_info(). The code just needs to determine
-         * whether it's a 16-bit or 32-bit device.
-         */
-        uint flash_mode;
-        uint16_t device;
-        const chip_blocks_t *cb;
-
-        if ((data[0x0] != 0x00000000) && (data[0x0] != 0xffffffff) &&
-            (data[0x1] != 0x00000000) && (data[0x1] != 0xffffffff) &&
-            (data[0x2] == 0x00000000) &&
-            ((uint16_t) data[0x1] == (data[1] >> 16))) {
-            /* flash is 32-bit */
-            flash_mode = 32;
-            device = data[1] & 0xffff;
-            cb = get_chip_block_info(device);
-            if ((cb->cb_chipid == 0) ||  // Unknown chip
-                (data[0x4] != data[0x0]) || (data[0x5] != data[0x1]) ||
-                (data[0x8] != data[0x0]) || (data[0x9] != data[0x1]) ||
-                (data[0xc] != data[0x0]) || (data[0xd] != data[0x1])) {
-                printf("Unexpected ID values from flash\n");
-                for (pos = 0; pos < 0xe; pos += 4) {
-                    if (pos != 0)
-                        printf(", ");
-                    printf("%08x %08x", data[pos], data[pos + 1]);
-                }
-                printf("\n");
-                rc = 1;
+    if (flash_diag.fd_id_bad) {
+        printf("Unexpected ID values from flash\n");
+        if (flash_diag.fd_id_mode == 32) {
+            for (pos = 0; pos < 0xe; pos += 4) {
+                if (pos != 0)
+                    printf(", ");
+                printf("%08x %08x", data[pos], data[pos + 1]);
             }
         } else {
-            /* flash is 16-bit */
-            flash_mode = 16;
-            is16 = 1;
-            device = data[0] & 0xffff;
-            cb = get_chip_block_info(device);
-            if ((cb->cb_chipid == 0) ||  // Unknown chip
-                (data[0x2] != data[0x0]) || (data[0x3] != data[0x1]) ||
-                (data[0x4] != data[0x0]) || (data[0x5] != data[0x1]) ||
-                (data[0x6] != data[0x0]) || (data[0x7] != data[0x1])) {
-                printf("Unexpected ID values from flash\n");
-                for (pos = 0; pos < 0xe; pos++)
-                    printf(" %08x", data[pos]);
-                printf("\n");
-                rc = 1;
-            }
+            for (pos = 0; pos < 0xe; pos++)
+                printf(" %08x", data[pos]);
         }
-        if (mode != NULL)
-            *mode = flash_mode;
-
-        if (flash_mode == 16)
-            smash_cmd_shift = 1;
-        else
-            smash_cmd_shift = 2;
-
-        if (flag_debug) {
-            printf("Flash ID: %svalid\n", rc ? "in" : "");
-            printf("    %08x %08x\n", data[0], data[1]);
-            if (flag_debug > 1)
-                dump_memory(data, sizeof (data) / 2, DUMP_VALUE_UNASSIGNED);
-        }
+        printf("\n");
     }
-    if (is16) {
-        /*
-         * 16-bit flash: each 32-bit read holds two consecutive flash
-         * words, so data[0] is the manufacturer (high) and device (low).
-         */
-        *dev1 = data[0];
-        *dev2 = 0;
-    } else {
-        *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
-        *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    if (flag_debug) {
+        printf("Flash ID: %svalid\n", flash_diag.fd_id_bad ? "in" : "");
+        printf("    %08x %08x\n", data[0], data[1]);
+        if (flag_debug > 1)
+            dump_memory(data, sizeof (flash_diag.fd_id_data) / 2,
+                        DUMP_VALUE_UNASSIGNED);
     }
-
     return (rc);
 }
 
@@ -1368,7 +1246,7 @@ smash_test_flash_id(void)
     const char *id2;
 
     show_test_state("Flash ID", -1);
-    rc = flash_id(&dev1_first, &dev2_first, &mode);
+    rc = smash_flash_id(&dev1_first, &dev2_first, &mode);
     if (rc != 0) {
         printf("%08x %08x", dev1_first, dev2_first);
         goto test_flash_id_fail;
@@ -1414,7 +1292,7 @@ smash_test_flash_id(void)
     }
 
     for (count = 1; count < 100; count++) {
-        rc = flash_id(&dev1, &dev2, &mode);
+        rc = smash_flash_id(&dev1, &dev2, &mode);
         if (rc != 0) {
             printf("%08x %08x", dev1_first, dev2_first);
             break;
@@ -1776,12 +1654,6 @@ smash_test(uint mask)
     return (0);
 }
 
-uint32_t rom_header_expected;
-static void
-rom_get_normal(void)
-{
-    rom_header_expected = *VADDR32(ROM_BASE);
-}
 
 static int
 flash_show_id(void)
@@ -1793,7 +1665,7 @@ flash_show_id(void)
     const char *id1;
     const char *id2;
 
-    rc = flash_id(&flash_dev1, &flash_dev2, &mode);
+    rc = smash_flash_id(&flash_dev1, &flash_dev2, &mode);
     if (rc != 0) {
         printf("Flash id failure (%s)\n", smash_err(rc));
         return (rc);

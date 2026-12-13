@@ -30,6 +30,7 @@ const char *version = "\0$VER: smash "VERSION" ("BUILD_DATE") \xA9 Chris Hooper"
 #include "cpu_control.h"
 #include "smash.h"
 #include "smash_flash.h"
+#include "smash_flash_cli.h"
 
 #ifdef _DCC
 typedef unsigned char  uint8_t;
@@ -166,7 +167,6 @@ long_to_short_t long_to_short_clock[] = {
 
 BOOL __check_abort_enabled = 0;       // Disable gcc clib2 ^C break handling
 uint flag_debug = 0;
-uint8_t flag_conservative_mode = 0;
 static uint8_t flag_quiet = 0;
 uint8_t flag_yes = 0;
 static uint8_t *test_loopback_buf = NULL;
@@ -311,74 +311,6 @@ show_test_state(const char * const name, int state)
         return;
     }
     printf("FAIL\n");
-}
-
-typedef struct {
-    uint32_t ci_id;       // Vendor code
-    char     ci_dev[16];  // ID string for display
-} chip_ids_t;
-static const chip_ids_t chip_ids[] = {
-    { 0x000122D2, "M29F160FT" },   // AMD+others 2MB top boot
-    { 0x000122D8, "M29F160FB" },   // AMD+others 2MB bottom boot
-    { 0x000122D6, "M29F800FT" },   // AMD+others 1MB top boot
-    { 0x00012258, "M29F800FB" },   // AMD+others 1MB bottom boot
-    { 0x00012223, "M29F400FT" },   // AMD+others 512K top boot
-    { 0x000122ab, "M29F400FB" },   // AMD+others 512K bottom boot
-    { 0x000422d2, "M29F160TE" },   // Fujitsu 2MB top boot
-    { 0x000422D8, "M29F160TB" },   // Fujitsu 2MB bottom boot
-    { 0x00c222D6, "MX29F800CT" },  // Macronix 1MB top boot
-    { 0x00c22258, "MX29F800CB" },  // Macronix 1MB bottom boot
-    { 0x00c222c4, "MX29LV160CT" }, // Macronix 2MB top boot
-    { 0x00c22249, "MX29LV160CB" }, // Macronix 2MB bottom boot
-    { 0x002022cc, "M29F160BT" },   // ST-Micro 2MB top boot
-    { 0x0020224b, "M29F160BB" },   // ST-Micro 2MB bottom boot
-    { 0x002022c4, "M29W160ET" },   // ST-Micro 2MB top boot
-    { 0x00202249, "M29W160EB" },   // ST-Micro 2MB bottom boot
-    { 0x00000000, "Unknown" },     // Must remain last
-};
-
-static const chip_blocks_t chip_blocks[] = {
-    { 0x22D2, 31, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x22D8,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22D6, 15, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x2258,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22CC, 31, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x224B,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x22C4, 15, 32, 4, 0x71 },  // 01110001 8K 4K 4K 16K (top)
-    { 0x2249,  0, 32, 4, 0x1d },  // 00011101 16K 4K 4K 8K (bottom)
-    { 0x0000,  0, 32, 4, 0x1d },  // Default to bottom boot
-};
-
-const chip_blocks_t *
-get_chip_block_info(uint32_t chipid)
-{
-    uint16_t cid = (uint16_t) chipid;
-    uint pos;
-
-    /* Search for exact match */
-    for (pos = 0; pos < ARRAY_SIZE(chip_blocks) - 1; pos++)
-        if (chip_blocks[pos].cb_chipid == cid)
-            break;
-
-    return (&chip_blocks[pos]);
-}
-
-const char *
-ee_id_string(uint32_t id)
-{
-    uint pos;
-
-    for (pos = 0; pos < ARRAY_SIZE(chip_ids) - 1; pos++)
-        if (chip_ids[pos].ci_id == id)
-            break;
-
-    if (pos == ARRAY_SIZE(chip_ids) - 1) {
-        uint16_t cid = id & 0xffff;
-        for (pos = 0; pos < ARRAY_SIZE(chip_ids) - 1; pos++)
-            if ((chip_ids[pos].ci_id & 0xffff) == cid)
-                break;
-    }
-    return (chip_ids[pos].ci_dev);
 }
 
 static void __attribute__ ((noinline))
@@ -1373,7 +1305,7 @@ smash_test_flash_id(void)
     const char *id2;
 
     show_test_state("Flash ID", -1);
-    rc = flash_id(&dev1_first, &dev2_first, &mode);
+    rc = smash_flash_id(&dev1_first, &dev2_first, &mode);
     if (rc != 0) {
         printf("%08x %08x", dev1_first, dev2_first);
         goto test_flash_id_fail;
@@ -1419,7 +1351,7 @@ smash_test_flash_id(void)
     }
 
     for (count = 1; count < 100; count++) {
-        rc = flash_id(&dev1, &dev2, &mode);
+        rc = smash_flash_id(&dev1, &dev2, &mode);
         if (rc != 0) {
             printf("%08x %08x", dev1_first, dev2_first);
             break;
@@ -1777,228 +1709,20 @@ smash_test(uint mask)
     return (0);
 }
 
-#undef DEBUG_FLASH_SEQUENCE
-#ifdef DEBUG_FLASH_SEQUENCE
-uint32_t flash_debugdata[8];
-uint32_t flash_debugaddr[8];
-uint8_t  flash_debugcount;
-#endif
-
 /*
- * flash_cmd_core
+ * smash_flash_id
  * --------------
- * Must be called with interrupts and cache disabled
- *
- * This function will send a command to the flash after setting the
- * transaction up with the Kicksmash CPU.
+ * Acquire the flash ID with flash_id(), reporting unexpected ID values and,
+ * with debug enabled, the raw ID data.
  */
 int
-flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
+smash_flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
 {
-    uint32_t addr;
-    uint32_t addrs[64];
-    uint     retry = 0;
-    uint     num_addr;
-    uint     pos;
-    int      rc;
+    uint32_t *data = flash_diag.fd_id_data;
+    uint      pos;
+    int       rc;
 
-    rc = send_cmd_core(cmd, arg, argsize, addrs, sizeof (addrs), &num_addr);
-    if (rc != 0)
-        goto flash_cmd_cleanup;
-
-    /*
-     * All Kicksmash flash commands have a similar sequence, where
-     * the command is issued to Kicksmash, then Kicksmash will reply
-     * with the sequence of addresses to blind read.
-     * There is additional work for write and erase, where status must be
-     * repeatedly read to poll flash state. It is left to the caller
-     * to complete whatever additional polling is necessary and issue
-     * the next command to Kicksmash.
-     */
-    num_addr /= 4;
-
-    cia_spin(CIA_USEC(10));
-    if (flag_conservative_mode)
-        cia_spin(20);
-
-    addr = ROM_BASE + ((addrs[0] << smash_cmd_shift) & 0x7ffff);
-    (void) *VADDR32(addr);  // Generate OE strobe to kick off DMA
-    cia_spin(1);
-    if (flag_conservative_mode)
-        cia_spin(2);
-
-    for (pos = 0; pos < num_addr; pos++) {
-        uint32_t addr = ROM_BASE + ((addrs[pos] << smash_cmd_shift) & 0x7ffff);
-        uint32_t val = *VADDR32(addr);  // Generate address on the bus
-        if ((pos == 0) && (val == 0xffffffff)) {
-            if (retry++ > 5) {
-                rc = MSG_STATUS_NO_REPLY;  // Timed out waiting for Kicksmash
-                goto flash_cmd_cleanup;
-            }
-#ifdef DEBUG_FLASH_SEQUENCE
-            if (*ADDR32(0x77820) < retry)
-                *ADDR32(0x77820) = retry;
-#endif
-            pos--;
-            continue;
-        }
-#ifdef DEBUG_FLASH_SEQUENCE
-        /* Debug this particular command sequence */
-        if ((cmd == KS_CMD_FLASH_ID) || (cmd == KS_CMD_FLASH_CMD)) {
-            if (pos < ARRAY_SIZE(flash_debugdata)) {
-                *ADDR32(0x77800 + pos * 4) = addr;
-                *ADDR32(0x77810 + pos * 4) = val;
-                flash_debugdata[pos] = val;
-                flash_debugaddr[pos] = addr;
-                flash_debugcount = pos + 1;
-            }
-        }
-#endif
-    }
-
-flash_cmd_cleanup:
-    cia_spin(1);
-    if (rc != 0) {
-        /* Attempt to drain data and wait for Kicksmash to enable flash */
-        for (pos = 0; pos < 500; pos++) {
-            (void) *VADDR32(ROM_BASE + 4);
-            cia_spin(10);
-        }
-        /* Wait 10 ms longer */
-        for (pos = 0; pos < 10; pos++)
-            cia_spin(CIA_USEC(1000));
-    }
-    return (rc);
-}
-
-#if 0
-static int
-flash_cmd(uint32_t cmd, void *arg, uint argsize)
-{
-    int rc;
-    SUPERVISOR_STATE_ENTER();
-    INTERRUPTS_DISABLE();
-    CACHE_DISABLE_DATA();
-    MMU_DISABLE();
-
-    rc = flash_cmd_core(cmd, arg, argsize);
-
-    CACHE_FLUSH();
-    MMU_RESTORE();
-    CACHE_RESTORE_STATE();
-    INTERRUPTS_ENABLE();
-    SUPERVISOR_STATE_EXIT();
-    return (rc);
-}
-#endif
-
-#if 0
-static int
-flash_read(void)
-{
-    return (flash_cmd(KS_CMD_FLASH_READ, NULL, 0));
-}
-#endif
-
-static uint32_t rom_header_expected;
-static void
-rom_get_normal(void)
-{
-    rom_header_expected = *VADDR32(ROM_BASE);
-}
-
-/*
- * rom_wait_normal() waits until ROM is back in normal mode.
- */
-static uint
-rom_wait_normal(void)
-{
-    uint timeout = 0;
-    while (*VADDR32(ROM_BASE) != rom_header_expected) {
-        if (timeout++ > 100)
-            return (1);  // Took too long.
-        cia_spin(10);
-    }
-    return (0);
-}
-
-/*
- * flash_read_mode() returns the flash to normal read mode.
- *
- * expect_rom_signature says whether to expect the Kickstart ROM signature
- * at offset 0.
- */
-int
-flash_read_mode(uint expect_rom_signature)
-{
-    uint count;
-    uint pos;
-    int rc = flash_cmd_core(KS_CMD_FLASH_READ, NULL, 0);
-    if ((rc != 0) || (expect_rom_signature && rom_wait_normal()))  {
-        /* Try harder to restore flash to normal read mode */
-        for (count = 0; count < 10; count++) {
-            for (pos = 0; pos < 10; pos++)
-                (void) *VADDR16(ROM_BASE + 8);
-            cia_spin(CIA_USEC(1000));
-            if ((flash_cmd_core(KS_CMD_FLASH_READ, NULL, 0) == 0) &&
-                ((expect_rom_signature == 0) || (rom_wait_normal() == 0))) {
-                rc = 0;
-                break;
-            }
-        }
-    }
-    return (rc);
-}
-
-int
-flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
-{
-    uint     is16 = 0;  // Flash is 16-bit
-    uint32_t data[32];
-    uint     pos;
-    int      rc1;
-    int      rc2;
-
-    *dev1 = 0;
-    *dev2 = 0;
-
-    /*
-     * XXX: This code needs to be revised for 16-bit machines so that
-     *      it probes with both smash_cmd_shift = 2 and also = 1.
-     *      An alternative is to just ask KS what mode it's running in
-     *      with the KS_CMD_ID call.
-     */
-    SUPERVISOR_STATE_ENTER();
-    INTERRUPTS_DISABLE();
-    CACHE_DISABLE_DATA();
-    MMU_DISABLE();
-
-#undef TEST_CMD_FLASH_CMD
-#ifdef TEST_CMD_FLASH_CMD
-    uint32_t values[] = { 0x00555, 0x002aa, 0x00555,
-                          0x00aa00aa, 0x00550055, 0x00900090 };
-    rc1 = flash_cmd_core(KS_CMD_FLASH_CMD, values, sizeof (values));
-#else
-    rc1 = flash_cmd_core(KS_CMD_FLASH_ID, NULL, 0);
-#endif
-    /* Workaround for cold STM32 not releasing OEWE in time */
-    (void) *VADDR16(ROM_BASE + 32);
-    (void) *VADDR16(ROM_BASE + 36);
-    (void) *VADDR16(ROM_BASE + 40);
-    (void) *VADDR16(ROM_BASE + 44);
-    cia_spin(CIA_USEC(5));
-
-    /* Get flash ID data */
-    for (pos = 0; pos < ARRAY_SIZE(data); pos++)
-        data[pos] = *VADDR32(ROM_BASE + pos * 4);
-
-    rc2 = flash_read_mode(1);
-
-    CACHE_FLUSH();
-    MMU_RESTORE();
-    CACHE_RESTORE_STATE();
-    INTERRUPTS_ENABLE();
-    SUPERVISOR_STATE_EXIT();
+    rc = flash_id(dev1, dev2, mode);
 
 #ifdef DEBUG_FLASH_SEQUENCE
     if (flag_debug > 1) {
@@ -2009,87 +1733,35 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
         }
     }
 #endif
-    if (flag_debug || rc1 || rc2) {
-        printf("rc1=(%s)  rc2=(%s)\n",
-               smash_err(rc1), smash_err(rc2));
+    if (flag_debug || flash_diag.fd_id_rc_cmd || flash_diag.fd_id_rc_read) {
+        printf("rc1=(%s)  rc2=(%s)\n", smash_err(flash_diag.fd_id_rc_cmd),
+               smash_err(flash_diag.fd_id_rc_read));
     }
+    if (flash_diag.fd_id_rc_cmd != 0)
+        return (rc);
 
-    if (rc1 == 0) {
-        /*
-         * Validation for a recognized flash device is done by
-         * get_chip_block_info(). The code just needs to determine
-         * whether it's a 16-bit or 32-bit device.
-         */
-        uint flash_mode;
-        uint16_t device;
-        const chip_blocks_t *cb;
-
-        if ((data[0x0] != 0x00000000) && (data[0x0] != 0xffffffff) &&
-            (data[0x1] != 0x00000000) && (data[0x1] != 0xffffffff) &&
-            (data[0x2] == 0x00000000) &&
-            ((uint16_t) data[0x1] == (data[1] >> 16))) {
-            /* flash is 32-bit */
-            flash_mode = 32;
-            device = data[1] & 0xffff;
-            cb = get_chip_block_info(device);
-            if ((cb->cb_chipid == 0) ||  // Unknown chip
-                (data[0x4] != data[0x0]) || (data[0x5] != data[0x1]) ||
-                (data[0x8] != data[0x0]) || (data[0x9] != data[0x1]) ||
-                (data[0xc] != data[0x0]) || (data[0xd] != data[0x1])) {
-                printf("Unexpected ID values from flash\n");
-                for (pos = 0; pos < 0xe; pos += 4) {
-                    if (pos != 0)
-                        printf(", ");
-                    printf("%08x %08x", data[pos], data[pos + 1]);
-                }
-                printf("\n");
-                rc1 = 1;
+    if (flash_diag.fd_id_bad) {
+        printf("Unexpected ID values from flash\n");
+        if (flash_diag.fd_id_mode == 32) {
+            for (pos = 0; pos < 0xe; pos += 4) {
+                if (pos != 0)
+                    printf(", ");
+                printf("%08x %08x", data[pos], data[pos + 1]);
             }
         } else {
-            /* flash is 16-bit */
-            flash_mode = 16;
-            is16 = 1;
-            device = data[0] & 0xffff;
-            cb = get_chip_block_info(device);
-            if ((cb->cb_chipid == 0) ||  // Unknown chip
-                (data[0x2] != data[0x0]) || (data[0x3] != data[0x1]) ||
-                (data[0x4] != data[0x0]) || (data[0x5] != data[0x1]) ||
-                (data[0x6] != data[0x0]) || (data[0x7] != data[0x1])) {
-                printf("Unexpected ID values from flash\n");
-                for (pos = 0; pos < 0xe; pos++)
-                    printf(" %08x", data[pos]);
-                printf("\n");
-                rc1 = 1;
-            }
+            for (pos = 0; pos < 0xe; pos++)
+                printf(" %08x", data[pos]);
         }
-        if (mode != NULL)
-            *mode = flash_mode;
-
-        if (flash_mode == 16)
-            smash_cmd_shift = 1;
-        else
-            smash_cmd_shift = 2;
-
-        if (flag_debug) {
-            printf("Flash ID: %svalid\n", rc1 ? "in" : "");
-            printf("    %08x %08x\n", data[0], data[1]);
-            if (flag_debug > 1)
-                dump_memory(data, sizeof (data) / 2, DUMP_VALUE_UNASSIGNED);
-        }
+        printf("\n");
     }
-    if (is16) {
-        /*
-         * 16-bit flash: each 32-bit read holds two consecutive flash
-         * words, so data[0] is the manufacturer (high) and device (low).
-         */
-        *dev1 = data[0];
-        *dev2 = 0;
-    } else {
-        *dev1 = (data[0] << 16) | ((uint16_t) data[1]);
-        *dev2 = (data[0] & 0xffff0000) | (data[1] >> 16);
+    if (flag_debug) {
+        printf("Flash ID: %svalid\n", flash_diag.fd_id_bad ? "in" : "");
+        printf("    %08x %08x\n", data[0], data[1]);
+        if (flag_debug > 1)
+            dump_memory(data, sizeof (flash_diag.fd_id_data) / 2,
+                        DUMP_VALUE_UNASSIGNED);
     }
-
-    return (rc1 ? rc1 : rc2);
+    return (rc);
 }
 
 static int
@@ -2102,7 +1774,7 @@ flash_show_id(void)
     const char *id1;
     const char *id2;
 
-    rc = flash_id(&flash_dev1, &flash_dev2, &mode);
+    rc = smash_flash_id(&flash_dev1, &flash_dev2, &mode);
     if (rc != 0) {
         printf("Flash id failure (%s)\n", smash_err(rc));
         return (rc);
@@ -4172,6 +3844,7 @@ main(int argc, char *argv[])
     SysBase = *(struct ExecBase **)4UL;
 #pragma GCC diagnostic pop
     cpu_control_init();  // cpu_type, SysBase
+    sm_rom_bus_detect(); // 16-bit or 32-bit ROM bus
 
     rom_get_normal();  // Get Kickstart ROM
 

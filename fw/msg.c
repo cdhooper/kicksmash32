@@ -3049,8 +3049,14 @@ msg_usb_service(void)
                 uint32_t crc_rx;
                 uint     cmd;
                 if (pos != len_rounded + 15) {
-                    /* More data pending */
+                    /*
+                     * More data pending. Take what is already waiting
+                     * in the input ring buffer in one step, leaving the
+                     * final CRC byte to be received above.
+                     */
                     pos++;
+                    pos += cons_rb_get_buf(usb_msg_buffer + pos,
+                                           len_rounded + 15 - pos);
                     break;
                 }
 

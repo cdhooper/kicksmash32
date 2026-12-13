@@ -55,6 +55,8 @@ void uart_init(void);
 
 void ami_rb_put(uint ch);
 void usb_rb_put(uint ch);
+void usb_rb_put_buf(const uint8_t *buf, uint len);
+uint cons_rb_get_buf(uint8_t *buf, uint maxlen);
 
 uint ami_get_output(uint8_t **buf, uint maxlen);
 

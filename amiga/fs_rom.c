@@ -495,6 +495,7 @@ smashboot_scan(void *arg)
     cpu_control_init();
 
     sm_msg_copy_to_ram();
+    sm_rom_bus_detect();  // 16-bit or 32-bit ROM bus (after copy to RAM)
     if (copy_to_ram_ptr != NULL) {
         refresh_volume_list(1);
         sm_file_exit();

@@ -576,10 +576,8 @@ static void cdcacm_rx_cb(usbd_device *usbd_dev, uint8_t ep)
     int len = usbd_ep_read_packet(usbd_dev, 0x01, buf, sizeof (buf));
 
     if (len > 0) {
-        int pos;
         usb_console_active = true;
-        for (pos = 0; pos < len; pos++)
-            usb_rb_put(buf[pos]);
+        usb_rb_put_buf((const uint8_t *) buf, len);
     }
 }
 

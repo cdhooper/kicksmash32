@@ -126,35 +126,25 @@ static const uint8_t magic_seq[] = {
     CTRL('R'), CTRL('E'), CTRL('S'), CTRL('E'), CTRL('T')
 };
 
-/*
- * cons_rb_put() stores a character in the UART input ring buffer.
- *
- * @param [in]  ch - The character to store in the UART input ring buffer.
- *
- * @return      None.
- */
-static void
-cons_rb_put(uint ch)
-{
-    static uint8_t magic_pos;
-    static uint    fail_prod = 0;
-    uint           new_prod;
-    bool           magic_hit = false;
-    bool           report_full = false;
-    uint32_t       irq_mask;
+static uint8_t magic_pos;  // Position in magic reset sequence
+static uint    fail_prod = 0;  // Last ring buffer full position reported
 
-    /*
-     * This is called from the UART, USB, and Amiga message interrupts,
-     * which run at different priorities, as well as from the main loop.
-     * Everything that touches shared state happens with interrupts masked,
-     * so that one caller can't preempt another between computing the new
-     * producer and storing it. The caller's interrupt mask is restored.
-     */
-    irq_mask = cm_mask_interrupts(1);
+/*
+ * cons_rb_put_locked() stores a character in the console input ring
+ * buffer and steps the magic reset sequence detector. It must be called
+ * with interrupts masked. It sets *magic_hit when the magic sequence
+ * completes, and *report_full when a character was dropped because the
+ * ring buffer is full.
+ */
+static inline __attribute__((always_inline)) void
+cons_rb_put_locked(uint ch, bool *magic_hit, bool *report_full)
+{
+    uint new_prod;
+
     if (ch == magic_seq[magic_pos]) {
         if (++magic_pos == sizeof (magic_seq)) {
             magic_pos = 0;
-            magic_hit = true;
+            *magic_hit = true;
         }
     } else {
         magic_pos = 0;
@@ -165,19 +155,26 @@ cons_rb_put(uint ch)
         /* Would cause ring buffer overflow */
         if (fail_prod != new_prod) {
             fail_prod = new_prod;
-            report_full = true;
+            *report_full = true;
         }
     } else {
         cons_in_rb[cons_in_rb_producer] = (uint8_t) ch;
         cons_in_rb_producer = new_prod;
     }
-    cm_mask_interrupts(irq_mask);
+}
 
+/*
+ * cons_rb_put_report() reports a full ring buffer, and handles a
+ * received magic reset sequence by dumping the stack and resetting.
+ */
+static void
+cons_rb_put_report(bool magic_hit, bool report_full)
+{
     if (report_full)
         uart_putchar('%');
 
     if (magic_hit) {
-        uintptr_t sp = (uintptr_t) &irq_mask;
+        uintptr_t sp = (uintptr_t) &magic_hit;
         uint      cur;
         extern    uint _stack;
         printf("MAGIC RESET\n");
@@ -201,6 +198,35 @@ cons_rb_put(uint ch)
 }
 
 /*
+ * cons_rb_put() stores a character in the UART input ring buffer.
+ *
+ * @param [in]  ch - The character to store in the UART input ring buffer.
+ *
+ * @return      None.
+ */
+static void
+cons_rb_put(uint ch)
+{
+    bool     magic_hit = false;
+    bool     report_full = false;
+    uint32_t irq_mask;
+
+    /*
+     * This is called from the UART, USB, and Amiga message interrupts,
+     * which run at different priorities, as well as from the main loop.
+     * Everything that touches shared state happens with interrupts masked,
+     * so that one caller can't preempt another between computing the new
+     * producer and storing it. The caller's interrupt mask is restored.
+     */
+    irq_mask = cm_mask_interrupts(1);
+    cons_rb_put_locked(ch, &magic_hit, &report_full);
+    cm_mask_interrupts(irq_mask);
+
+    if (magic_hit || report_full)
+        cons_rb_put_report(magic_hit, report_full);
+}
+
+/*
  * cons_rb_get() returns the next character in the UART input ring buffer.
  *               A value of -1 is returned if there are no characters waiting
  *               to be received in the UART input ring buffer.
@@ -220,6 +246,33 @@ cons_rb_get(void)
     ch = cons_in_rb[cons_in_rb_consumer];
     cons_in_rb_consumer = (cons_in_rb_consumer + 1) % sizeof (cons_in_rb);
     return (ch);
+}
+
+/*
+ * cons_rb_get_buf() removes up to maxlen characters from the console
+ * input ring buffer, storing them in the specified buffer. It is a fast
+ * alternative to calling getchar() for each character, for use when
+ * receiving a large binary message. It must only be called from the
+ * main loop (the only consumer of the ring buffer).
+ *
+ * @param [out] buf    - The buffer to store characters.
+ * @param [in]  maxlen - The maximum number of characters to remove.
+ *
+ * @return      The number of characters stored in buf.
+ */
+uint
+cons_rb_get_buf(uint8_t *buf, uint maxlen)
+{
+    uint prod = cons_in_rb_producer;
+    uint cons = cons_in_rb_consumer;
+    uint count = 0;
+
+    while ((cons != prod) && (count < maxlen)) {
+        buf[count++] = cons_in_rb[cons];
+        cons = (cons + 1) % sizeof (cons_in_rb);
+    }
+    cons_in_rb_consumer = cons;
+    return (count);
 }
 
 #if 0
@@ -277,6 +330,37 @@ usb_rb_put(uint ch)
 {
     cons_rb_put(ch);
     last_input_source = SOURCE_USB;
+}
+
+/*
+ * usb_rb_put_buf() stores a received USB packet in the console input
+ * ring buffer. This is the same as calling usb_rb_put() for each byte,
+ * but much faster: calling it per byte took about 110 usec for each 64-byte
+ * packet in the USB interrupt, which limited host to Kicksmash transfers
+ * to about 220 KB/sec. Interrupts are masked for at most 16 bytes at a
+ * time, so higher priority interrupts are not held off for long.
+ */
+void
+usb_rb_put_buf(const uint8_t *buf, uint len)
+{
+    bool     magic_hit = false;
+    bool     report_full = false;
+    uint32_t irq_mask;
+    uint     pos = 0;
+
+    while (pos < len) {
+        uint end = pos + 16;
+        if (end > len)
+            end = len;
+        irq_mask = cm_mask_interrupts(1);
+        for (; pos < end; pos++)
+            cons_rb_put_locked(buf[pos], &magic_hit, &report_full);
+        cm_mask_interrupts(irq_mask);
+    }
+    last_input_source = SOURCE_USB;
+
+    if (magic_hit || report_full)
+        cons_rb_put_report(magic_hit, report_full);
 }
 
 static void

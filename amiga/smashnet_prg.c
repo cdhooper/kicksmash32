@@ -178,6 +178,7 @@ static int
 smash_message_init(void)
 {
     cpu_control_init();  // cpu_type, SysBase
+    sm_rom_bus_detect(); // 16-bit or 32-bit ROM bus
     if (sm_nservice() == 0) {
         printf("Network service not up\n");
     }

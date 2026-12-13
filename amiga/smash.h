@@ -6,7 +6,7 @@
  *
  * ---------------------------------------------------------------------
  *
- * Declarations shared between smash.c and smash_flash.c
+ * Declarations shared between smash.c and smash_flash_cli.c
  */
 
 #ifndef _SMASH_H
@@ -36,18 +36,9 @@ typedef struct {
     const char *const long_name;
 } long_to_short_t;
 
-typedef struct {
-    uint16_t cb_chipid;   // Chip id code
-    uint8_t  cb_bbnum;    // Boot block number (0=Bottom boot)
-    uint8_t  cb_bsize;    // Common block size in Kwords (typical 32K)
-    uint8_t  cb_ssize;    // Boot block sector size in Kwords (typical 4K)
-    uint8_t  cb_map;      // Boot block sector erase map
-} chip_blocks_t;
-
 /* smash.c */
 extern struct DosLibrary *DOSBase;
 extern uint    flag_debug;
-extern uint8_t flag_conservative_mode;
 extern uint8_t flag_yes;
 
 BOOL        is_user_abort(void);
@@ -55,10 +46,6 @@ const char *long_to_short(const char *ptr, long_to_short_t *ltos,
                           uint ltos_count);
 void        print_us_diff(uint64_t start, uint64_t end);
 uint64_t    smash_time(void);
-const char *ee_id_string(uint32_t id);
-const chip_blocks_t *get_chip_block_info(uint32_t chipid);
-int         flash_cmd_core(uint32_t cmd, void *arg, uint argsize);
-int         flash_read_mode(uint expect_rom_signature);
-int         flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode);
+int         smash_flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode);
 
 #endif /* _SMASH_H */

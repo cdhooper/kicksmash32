@@ -22,7 +22,7 @@ SRCS     := main.c autoconfig.c cache.c keyboard.c pcmds.c \
 	    vectors.c mouse.c draw.c intuition.c gadget.c \
 	    testdraw.c testgadget.c audio.c $(MED_SRCS) \
 	    $(AM)/romswitch.c $(AM)/cpu_control.c $(AM)/sm_msg.c \
-	    $(AM)/sm_msg_core.c smash.c smash_flash.c get_cpu.c
+	    $(AM)/sm_msg_core.c smash.c $(AM)/smash_flash.c get_cpu.c
 ADDOBJS  :=
 #ADDOBJS  := $(OBJDIR)/audio0.o
 
@@ -135,7 +135,7 @@ $(OBJDIR)/draw.o: draw.h intuition.h
 $(OBJDIR)/intuition.o: draw.h intuition.h
 $(OBJDIR)/cache.o $(OBJDIR)/main.o $(OBJDIR)/med_cpu.o: $(AM)/cpu_control.h
 $(OBJDIR)/med_cpu.o: cpu_fault.h
-$(OBJDIR)/smash.o $(OBJDIR)/smash_flash.o: smash.h smash_flash.h
+$(OBJDIR)/smash.o $(OBJDIR)/smash_flash.o: smash.h $(AM)/smash_flash.h
 $(OBJDIR)/sm_msg.o $(OBJDIR)/sm_msg_core.o $(OBJDIR)/smash_flash.o: $(AM)/cpu_control.h $(AM)/sm_msg.h $(FW)/smash_cmd.h $(AM)/host_cmd.h
 
 $(MED_OBJS): med_cmdline.h med_cmds.h med_main.h med_readline.h pcmds.h

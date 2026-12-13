@@ -428,6 +428,7 @@ main(int argc, char *argv[])
         return (1);
     }
     cpu_control_init();
+    sm_rom_bus_detect();  // 16-bit or 32-bit ROM bus
 
 #ifndef ROMFS
     if (argc == 0) {  // Started from Workbench: argv is the WBStartup message

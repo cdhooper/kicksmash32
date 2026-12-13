@@ -6,12 +6,14 @@
  *
  * ---------------------------------------------------------------------
  *
- * Declarations shared between smash.c and smash_flash.c
+ * Smash utility file and flash commands.
  */
 
-#ifndef _SMASH_FLASH_H
-#define _SMASH_FLASH_H
+#ifndef _SMASH_FLASH_CLI_H
+#define _SMASH_FLASH_CLI_H
 
-extern int (*eflash_id_data)(uint32_t *data, uint data_count);
+/* smash_flash_cli.c */
+int cmd_readwrite(int argc, char *argv[]);
+int cmd_erase(int argc, char *argv[]);
 
-#endif /* _SMASH_FLASH_H */
+#endif /* _SMASH_FLASH_CLI_H */

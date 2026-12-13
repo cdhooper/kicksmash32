@@ -2349,10 +2349,16 @@ sm_msg_copy_to_ram(void)
     esend_cmd_core = (void *) (copy_to_ram_ptr +
                                (uintptr_t) send_cmd_core - copy_to_ram_start);
 
+#ifdef STANDALONE
+    /* Shared flash routines (smash_flash.c) in the RAM copy */
+    void smash_flash_ram_relocate(uintptr_t ram_base, uintptr_t rom_start);
+    smash_flash_ram_relocate((uintptr_t) copy_to_ram_ptr, copy_to_ram_start);
+#else
     extern int (*eflash_id_data)(uint32_t *data, uint data_count);
     extern int flash_id_data(uint32_t *data, uint data_count);
     eflash_id_data = (void *) (copy_to_ram_ptr +
                                (uintptr_t) flash_id_data - copy_to_ram_start);
+#endif
 
     void lcia_spin(unsigned int ticks);
     ecia_spin      = (void *) (copy_to_ram_ptr +

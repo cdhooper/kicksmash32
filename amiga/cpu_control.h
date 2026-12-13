@@ -169,7 +169,7 @@ void cia_spin(unsigned int ticks);
  * This function only works on the 68030.
  * 68040 and 68060 have different MMU instructions.
  */
-OK_UNUSED static inline uint32_t
+OK_UNUSED static inline __attribute__((always_inline)) uint32_t
 mmu_get_tc_030(void)
 {
     uint32_t tc;
@@ -185,7 +185,7 @@ mmu_get_tc_030(void)
  * --------------
  * This function only works on the 68030.
  */
-OK_UNUSED static inline void
+OK_UNUSED static inline __attribute__((always_inline)) void
 mmu_set_tc_030(uint32_t tc)
 {
     __asm__ __volatile__("move.l %0,%%a0 \n\t"
@@ -199,7 +199,7 @@ mmu_set_tc_030(uint32_t tc)
  * --------------
  * This function only works on 68040 and 68060.
  */
-OK_UNUSED static inline uint32_t
+OK_UNUSED static inline __attribute__((always_inline)) uint32_t
 mmu_get_tc_040(void)
 {
     uint32_t tc;
@@ -216,7 +216,7 @@ mmu_get_tc_040(void)
  * --------------
  * This function only works on 68040 and 68060.
  */
-OK_UNUSED static inline void
+OK_UNUSED static inline __attribute__((always_inline)) void
 mmu_set_tc_040(uint32_t tc)
 {
     __asm__ __volatile__("move.l %0,%%d0 \n\t"

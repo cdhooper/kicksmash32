@@ -6,7 +6,7 @@
  *
  * ---------------------------------------------------------------------
  *
- * Declarations shared between smash.c and smash_flash.c
+ * Declarations for the ROM Switcher smash command
  */
 
 #ifndef _SMASH_H
@@ -17,7 +17,5 @@
 rc_t cmd_smash(int argc, char * const *argv);
 
 extern const char cmd_smash_help[];
-extern uint8_t    flag_conservative_mode;
-extern uint32_t   rom_header_expected;
 
 #endif /* _SMASH_H */

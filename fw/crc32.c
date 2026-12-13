@@ -21,9 +21,14 @@
  * The below table implements the normal form of 0x04C11DB7.
  * It may be found here, among other places on the internet:
  *     https://github.com/Michaelangel007/crc32
+ *
+ * The Amiga compiler places this table in .text right after the code,
+ * where it may land only 16-bit aligned. Misaligned longword lookups
+ * made the CRC about 15% slower on a 68060. Force 64-bit alignment
+ * as the maximum allowed by Amiga LoadSeg.
  */
 static const uint32_t
-crc32_table[] = {
+crc32_table[] __attribute__((aligned(8))) = {
     0x00000000, 0x04c11db7, 0x09823b6e, 0x0d4326d9,
     0x130476dc, 0x17c56b6b, 0x1a864db2, 0x1e475005,
     0x2608edb8, 0x22c9f00f, 0x2f8ad6d6, 0x2b4bcb61,

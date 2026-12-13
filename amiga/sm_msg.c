@@ -134,6 +134,61 @@ dump_memory(void *buf, uint len, uint dump_base)
  * replyalen is the actual length of reply data received, filled in
  *     by this function.
  */
+#if !defined(ROMFS) && !defined(STANDALONE)
+static struct {
+    uint16_t  cmd;
+    uint16_t  arglen;
+    void     *arg;
+    void     *reply;
+    uint      replymax;
+    uint     *replyalen;
+    uint      rc;
+} send_cmd_sv_args;
+
+/*
+ * send_cmd_sv
+ * -----------
+ * Called in Supervisor state by Supervisor() from send_cmd(), with
+ * interrupts already disabled, on a 68020 or later CPU. Turns off the
+ * data cache and the MMU, sends the message in send_cmd_sv_args, and
+ * restores the cache and MMU. Returns with RTE.
+ *
+ * On the 68040 and 68060, the data cache is pushed before it is
+ * disabled, so that memory has any data the caller just wrote. No
+ * lines are allocated while it is disabled, so it holds no stale reply
+ * data when it is turned back on. The 68030 data cache is
+ * write-through, so it is only cleared. The 68020 has no data cache.
+ */
+static void __attribute__((interrupt_handler))
+send_cmd_sv(void)
+{
+    uint32_t oldcacr = 0;
+
+    switch (cpu_type) {
+        case 68030:
+            oldcacr = cpu_get_cacr();
+            cpu_set_cacr((oldcacr & ~CACRF_EnableD) | CACRF_ClearD);
+            break;
+        case 68040:
+        case 68060:
+            cpu_cache_flush_040_data();
+            oldcacr = cpu_get_cacr();
+            cpu_set_cacr(oldcacr & ~BIT(31));  // CACR DE (data cache)
+            break;
+    }
+    MMU_DISABLE();
+
+    send_cmd_sv_args.rc =
+        send_cmd_core(send_cmd_sv_args.cmd, send_cmd_sv_args.arg,
+                      send_cmd_sv_args.arglen, send_cmd_sv_args.reply,
+                      send_cmd_sv_args.replymax, send_cmd_sv_args.replyalen);
+
+    MMU_RESTORE();
+    if (cpu_type >= 68030)
+        cpu_set_cacr(oldcacr);
+}
+#endif
+
 uint
 send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
          void *reply, uint replymax, uint *replyalen)
@@ -163,9 +218,36 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
         INTERRUPTS_ENABLE();
         return (rc);
     }
-    INTERRUPTS_ENABLE();
-#endif
 
+    /*
+     * The 68000 and 68010 have no cache or MMU to switch off, so
+     * there is no need to enter Supervisor state.
+     */
+    if (cpu_type < 68020) {
+        rc = send_cmd_core(cmd, arg, arglen, reply, replymax, replyalen);
+        INTERRUPTS_ENABLE();
+        return (rc);
+    }
+
+    /*
+     * Enter Supervisor state once with Supervisor() and do all the
+     * cache and MMU switching there with direct CACR and TC access.
+     * This is much faster than SuperState()/UserState() around two
+     * CacheControl() calls, which cost more than the message itself.
+     * They are also slowed by chip bus DMA when the vector table is
+     * in chip RAM.
+     */
+    send_cmd_sv_args.cmd       = cmd;
+    send_cmd_sv_args.arg       = arg;
+    send_cmd_sv_args.arglen    = arglen;
+    send_cmd_sv_args.reply     = reply;
+    send_cmd_sv_args.replymax  = replymax;
+    send_cmd_sv_args.replyalen = replyalen;
+    Supervisor((ULONG (*)()) send_cmd_sv);
+    rc = send_cmd_sv_args.rc;
+    INTERRUPTS_ENABLE();
+    return (rc);
+#else
     SUPERVISOR_STATE_ENTER();
     INTERRUPTS_DISABLE();
     CACHE_DISABLE_DATA();
@@ -179,6 +261,7 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
     INTERRUPTS_ENABLE();
     SUPERVISOR_STATE_EXIT();
     return (rc);
+#endif
 }
 
 /*

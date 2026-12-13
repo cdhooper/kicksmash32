@@ -4083,6 +4083,7 @@ main(int argc, char *argv[])
 
 
     cpu_control_init();  // cpu_type, SysBase
+    sm_rom_bus_detect(); // 16-bit or 32-bit ROM bus
 
     cmdbuf = cmd_string_from_argv(argc - 1, argv + 1);
 
