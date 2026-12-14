@@ -2061,14 +2061,26 @@ wait_for_text(const char *str, int timeout)
 static int
 send_cmd(const char *cmd)
 {
-    send_ll_str("\025");       // ^U  (delete any command text)
-    discard_input(50);         // Wait for buffered output to arrive
-    send_ll_str("\n");         // ^M  (request new command prompt)
+    int tries;
 
-    if (wait_for_text("CMD>", 500)) {
-        if (!cmd_quiet)
-            warnx("CMD: timeout");
-        return (1);
+    for (tries = 0; ; tries++) {
+        send_ll_str("\025");   // ^U  (delete any command text)
+        discard_input(50);     // Wait for buffered output to arrive
+        send_ll_str("\n");     // ^M  (request new command prompt)
+
+        if (wait_for_text("CMD>", 500) == 0)
+            break;
+
+        /*
+         * The start of the prompt may be lost, such as when the serial
+         * device was just reopened while Kicksmash was leaving "prom
+         * service" mode (seen as "MD> " received). Request it again.
+         */
+        if (tries >= 2) {
+            if (!cmd_quiet)
+                warnx("CMD: timeout");
+            return (1);
+        }
     }
 
     send_ll_str(cmd);

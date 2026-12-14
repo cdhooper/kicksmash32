@@ -32,17 +32,9 @@ const char *version = "\0$VER: smash "VERSION" ("BUILD_DATE") \xA9 Chris Hooper"
 #include "smash_flash.h"
 #include "smash_flash_cli.h"
 
-#ifdef _DCC
-typedef unsigned char  uint8_t;
-typedef unsigned short uint16_t;
-typedef unsigned long  uint32_t;
-typedef struct { unsigned long hi; unsigned long lo; } uint64_t;
-#define __packed
-#else
 struct DosLibrary *DOSBase;
 struct Device     *TimerBase;
 static struct timerequest TimeRequest;
-#endif
 
 /*
  * ULONG has changed from NDK 3.9 to NDK 3.2.
@@ -1383,6 +1375,38 @@ test_flash_id_fail:
     return (rc);
 }
 
+static int  OpenTimer(void);
+static void CloseTimer(void);
+
+static uint32_t eclock_freq;  // EClock ticks per second
+
+/*
+ * eclock_ticks
+ * ------------
+ * Return the low 32 bits of the Amiga EClock. timer.device must be open.
+ */
+static uint32_t
+eclock_ticks(void)
+{
+    struct EClockVal ev;
+
+    eclock_freq = ReadEClock(&ev);
+    return (ev.ev_lo);
+}
+
+/*
+ * eclock_usec
+ * -----------
+ * Convert an EClock tick interval of up to a few seconds to microseconds.
+ */
+static uint32_t
+eclock_usec(uint32_t ticks)
+{
+    if (ticks > 4000000)
+        ticks = 4000000;  // Avoid overflow below (~5 seconds)
+    return (ticks * 1000U / (eclock_freq / 1000U));
+}
+
 static int
 smash_test_commands(void)
 {
@@ -1416,15 +1440,56 @@ smash_test_commands(void)
     /* KS_CMD_UPTIME */
     uint64_t usecs1;
     uint64_t usecs2;
+    /*
+     * Bracket each UPTIME command with EClock readings, so the Kicksmash
+     * interval can be checked against the time which actually passed on
+     * the Amiga. Delay(1) alone may take much longer than one tick when
+     * other tasks are busy (seen with a 68000 A500).
+     */
+    int      have_timer = (OpenTimer() == 0);
+    uint32_t ec0 = 0;
+    uint32_t ec1 = 0;
+    uint32_t ec2 = 0;
+    uint32_t ec3 = 0;
+
+    if (have_timer)
+        ec0 = eclock_ticks();
     rc = send_cmd(KS_CMD_UPTIME, NULL, 0, &usecs1, sizeof (usecs1), NULL);
+    if (have_timer)
+        ec1 = eclock_ticks();
     Delay(1);
+    if (have_timer)
+        ec2 = eclock_ticks();
     rc2 = send_cmd(KS_CMD_UPTIME, NULL, 0, &usecs2, sizeof (usecs2), NULL);
+    if (have_timer) {
+        ec3 = eclock_ticks();
+        CloseTimer();
+    }
 
     if ((rc != 0) || (rc2 != 0)) {
         printf("FAIL: UPTIME (%s) (%s)\n", smash_err(rc), smash_err(rc2));
         errs++;
         goto test_commands_fail;
 
+    } else if (have_timer) {
+        /*
+         * The Kicksmash interval must lie between the Amiga time from
+         * after the first reply to before the second request (inner)
+         * and the time from before the first request to after the
+         * second reply (outer). Allow 1% + 1 ms for clock differences.
+         */
+        uint64_t diff  = usecs2 - usecs1;
+        uint32_t inner = eclock_usec(ec2 - ec1);
+        uint32_t outer = eclock_usec(ec3 - ec0);
+        uint32_t slop  = outer / 100 + 1000;
+
+        if ((diff + slop < inner) || (diff > (uint64_t) outer + slop)) {
+            printf("FAIL: UPTIME not accurate: Amiga measured %u-%u usec, "
+                   "but got %s: ", (uint) inner, (uint) outer,
+                   ull_to_str(diff, buf, sizeof (buf)));
+            print_us_diff(usecs1, usecs2);
+            errs++;
+        }
     } else {
         uint64_t diff = usecs2 - usecs1;
         if ((diff < 19500) || (diff > 50000)) {
@@ -1438,6 +1503,9 @@ smash_test_commands(void)
     /* KS_CMD_CLOCK */
     uint clock1[2];
     uint clock2[2];
+    have_timer = (OpenTimer() == 0);
+    if (have_timer)
+        ec0 = eclock_ticks();
     rc = send_cmd(KS_CMD_CLOCK, NULL, 0, &clock1, sizeof (clock1), &rlen);
     if (rc != 0) {
 fail_clock:
@@ -1447,22 +1515,50 @@ fail_clock:
     } else if ((clock1[0] != 0) || (clock1[1] != 0)) {  // Clock is set
         /* Delay and check period */
         int cdiff;
+        int bad;
+        if (have_timer)
+            ec1 = eclock_ticks();
         Delay(1);
+        if (have_timer)
+            ec2 = eclock_ticks();
         rc = send_cmd(KS_CMD_CLOCK, NULL, 0, &clock2, sizeof (clock2), &rlen);
         if (rc != 0)
             goto fail_clock;
         cdiff = clock2[1] - clock1[1];
         if (clock2[0] == clock1[0] + 1)
             cdiff += 1000000;  // Rollover
-        if ((cdiff < 19500) || (cdiff > 50000)) {
-            printf("FAIL: CLOCK not accurate: 20000 expected, but got %u:\n",
-                   cdiff);
+        if (have_timer) {
+            /* As with UPTIME, compare against the Amiga's elapsed time */
+            uint32_t inner;
+            uint32_t outer;
+            uint32_t slop;
+
+            ec3   = eclock_ticks();
+            inner = eclock_usec(ec2 - ec1);
+            outer = eclock_usec(ec3 - ec0);
+            slop  = outer / 100 + 1000;
+            bad = ((cdiff < 0) || ((uint32_t) cdiff + slop < inner) ||
+                   ((uint32_t) cdiff > outer + slop));
+            if (bad)
+                printf("FAIL: CLOCK not accurate: Amiga measured %u-%u "
+                       "usec, but got %d:\n", (uint) inner, (uint) outer,
+                       cdiff);
+        } else
+        {
+            bad = ((cdiff < 19500) || (cdiff > 50000));
+            if (bad)
+                printf("FAIL: CLOCK not accurate: 20000 expected, but "
+                       "got %u:\n", cdiff);
+        }
+        if (bad) {
             printf("      CLOCK1=%u.%06u sec CLOCK2=%u.%06u sec\n",
                    clock1[0], clock1[1], clock2[0], clock2[1]);
             print_us_diff(0, cdiff);
             errs++;
         }
     }
+    if (have_timer)
+        CloseTimer();
 
     /* KS_CMD_GET */
     uint8_t nvdata1[32];

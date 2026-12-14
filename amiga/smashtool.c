@@ -392,7 +392,7 @@ request(const char *buttons, const char *fmt, va_list ap)
 
     es.es_StructSize   = sizeof (es);
     es.es_Flags        = 0;
-    es.es_Title        = (STRPTR) "SmashtTool";
+    es.es_Title        = (STRPTR) "SmashTool";
     es.es_TextFormat   = (STRPTR) "%s";
     es.es_GadgetFormat = (STRPTR) buttons;
     args[0] = (ULONG) msgbuf;

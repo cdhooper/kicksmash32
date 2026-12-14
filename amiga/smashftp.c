@@ -51,16 +51,8 @@ extern struct iob ** __iob;
 
 #define DIRBUF_SIZE 2000
 
-#ifdef _DCC
-typedef unsigned char  uint8_t;
-typedef unsigned short uint16_t;
-typedef unsigned long  uint32_t;
-typedef struct { unsigned long hi; unsigned long lo; } uint64_t;
-#define __packed
-#else
 struct DosLibrary *DOSBase;
 struct Device     *TimerBase;
-#endif
 
 static BPTR save_currentdir = 0;
 static char *cwd = NULL;

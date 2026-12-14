@@ -1983,57 +1983,7 @@ int isatty(int fd)
 }
 #endif
 
-#ifdef _DCC
-#include <time.h>
-#include <clib/timer_protos.h>
-#define TICKS_PER_MINUTE (TICKS_PER_SECOND * 60)
-#define MINUTES_PER_DAY  (24 * 60)
-#define MS_PER_TICK (1000 / TICKS_PER_SECOND)
-
-static uint64_t
-diff_dstamp(struct DateStamp *ds1, struct DateStamp *ds2)
-{
-    struct DateStamp ds_val;
-    ds_val.ds_Days   = ds1->ds_Days   - ds2->ds_Days;
-    ds_val.ds_Minute = ds1->ds_Minute - ds2->ds_Minute;
-    ds_val.ds_Tick   = ds1->ds_Tick   - ds2->ds_Tick;
-    if (ds_val.ds_Tick < 0) {
-        ds_val.ds_Tick += TICKS_PER_MINUTE;
-        ds_val.ds_Minute--;
-    }
-    if (ds_val.ds_Minute < 0) {
-        ds_val.ds_Minute += MINUTES_PER_DAY;
-        ds_val.ds_Days--;
-    }
-    return ((uint64_t) ds_val.ds_Tick * MS_PER_TICK +
-            (uint64_t) ds_val.ds_Minute * 60 * 1000 +
-            (uint64_t) ds_val.ds_Days * 24 * 60 * 60 * 1000);
-}
-
-rc_t
-cmd_time(int argc, char * const *argv)
-{
-    struct DateStamp stime;
-    struct DateStamp etime;
-    rc_t     rc;
-
-    if ((argc <= 2) || (strcmp(argv[1], "cmd") != 0)) {
-        printf("error: time command requires cmd and command to execute\n");
-        return (RC_USER_HELP);
-    }
-    argv += 2;
-    argc -= 2;
-
-    DateStamp(&stime);
-    rc = cmd_exec_argv(argc, argv);
-    DateStamp(&etime);
-    printf("%lld ms\n", diff_dstamp(&etime, &stime));
-    if (rc == RC_USER_HELP)
-        rc = RC_FAILURE;
-
-    return (rc);
-}
-#elif !defined(EMBEDDED_CMD)  /* UNIX or AmigaOS */
+#if !defined(EMBEDDED_CMD)  /* UNIX or AmigaOS */
 #include <sys/time.h>
 
 static uint64_t

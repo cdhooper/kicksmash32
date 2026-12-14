@@ -387,9 +387,6 @@ show_reg_valid:
 rc_t
 cmd_dis(int argc, char * const *argv)
 {
-#ifdef _DCC
-    return (RC_SUCCESS);
-#else
     static db_addr_t next_addr;
     static int       moto_syntax;
     static uint16_t  dis_count;
@@ -478,5 +475,4 @@ cmd_dis(int argc, char * const *argv)
             return (RC_FAILURE);
     }
     return (RC_SUCCESS);
-#endif
 }

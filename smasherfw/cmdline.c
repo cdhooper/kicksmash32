@@ -797,16 +797,8 @@ invalid_arg1:
                     int pocket_need;
                     int pocket_len = epos - spos + 1;
                     char echar = str[epos];
-#ifdef _DCC
-                    /* DICE does not have snprintf */
-                    char temp_buf[32];
-                    pocket_need = sprintf(temp_buf, "%llx", result);
-                    if (pocket_len >= pocket_need)
-                        pocket_need = sprintf(str + spos, "%llx", result);
-#else
                     pocket_need = snprintf(str + spos, pocket_len,
                                            "%llx", result);
-#endif
                     pocket_need++;  /* Account for '\0' */
                     str[epos] = echar;  /* replace '\0' with original */
 #ifdef DEBUG_EVAL

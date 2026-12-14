@@ -1,0 +1,107 @@
+.key M/A,RB/A,BANK/K,BIN/K,CDIR/K,DIR/K
+.bra {
+.ket }
+.def BANK 4
+.def BIN "SYS:Util/"
+.def CDIR "C:"
+.def DIR "kstest"
+; kstest_basic - KickSmash tool tests, run on the Amiga (see ../README.md)
+;   M     machine name, used in result file names (e.g. amiga1)
+;   RB    bank holding a Kickstart image to copy into BANK
+;   BANK  scratch bank to overwrite (default 4); its old contents are
+;         saved first as <DIR>/<M>_bank_orig.rom
+;   BIN   directory holding smash and smashftp, with trailing "/" or ":"
+;   CDIR  directory holding Delete, with trailing "/" or ":"
+;   DIR   smashftp directory (relative to the hostsmash server's home)
+;         holding ftp_src.bin and receiving the results
+; Each step logs "RESULT <name> PASS|FAIL"; the log is sent to
+; <DIR>/<M>_basic.txt. Files are deleted from RAM: as soon as they have
+; been sent, so a 1 MB Amiga can run it.
+failat 21
+echo "=== {M} kstest_basic start" >RAM:kstest_{M}.log
+{BIN}smash -i >>RAM:kstest_{M}.log
+{BIN}smash bank show >>RAM:kstest_{M}.log
+echo "--- smash_test: {BIN}smash test -l 10" >>RAM:kstest_{M}.log
+{BIN}smash test -l 10 >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_test FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_test PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- ftp_get: {BIN}smashftp get {DIR}/ftp_src.bin RAM:ftp_get.bin" >>RAM:kstest_{M}.log
+{BIN}smashftp get {DIR}/ftp_src.bin RAM:ftp_get.bin >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_get FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_get PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- ftp_put: {BIN}smashftp put RAM:ftp_get.bin {DIR}/{M}_ftp_put.bin" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:ftp_get.bin {DIR}/{M}_ftp_put.bin >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_put FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_put PASS" >>RAM:kstest_{M}.log
+ENDIF
+{CDIR}Delete RAM:ftp_get.bin QUIET
+echo "--- smash_read_bank_orig: {BIN}smash read bank {BANK} file RAM:bank_orig.rom yes" >>RAM:kstest_{M}.log
+{BIN}smash read bank {BANK} file RAM:bank_orig.rom yes >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_read_bank_orig FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_read_bank_orig PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- ftp_put_bank_orig: {BIN}smashftp put RAM:bank_orig.rom {DIR}/{M}_bank_orig.rom" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:bank_orig.rom {DIR}/{M}_bank_orig.rom >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_put_bank_orig FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_put_bank_orig PASS" >>RAM:kstest_{M}.log
+ENDIF
+{CDIR}Delete RAM:bank_orig.rom QUIET
+echo "--- smash_read_romsrc: {BIN}smash read bank {RB} file RAM:romsrc.rom yes" >>RAM:kstest_{M}.log
+{BIN}smash read bank {RB} file RAM:romsrc.rom yes >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_read_romsrc FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_read_romsrc PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- smash_write_bank: {BIN}smash write bank {BANK} file RAM:romsrc.rom yes" >>RAM:kstest_{M}.log
+{BIN}smash write bank {BANK} file RAM:romsrc.rom yes >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_write_bank FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_write_bank PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- smash_verify_bank: {BIN}smash verify bank {BANK} file RAM:romsrc.rom yes" >>RAM:kstest_{M}.log
+{BIN}smash verify bank {BANK} file RAM:romsrc.rom yes >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_verify_bank FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_verify_bank PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- ftp_put_romsrc: {BIN}smashftp put RAM:romsrc.rom {DIR}/{M}_romsrc.rom" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:romsrc.rom {DIR}/{M}_romsrc.rom >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_put_romsrc FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_put_romsrc PASS" >>RAM:kstest_{M}.log
+ENDIF
+{CDIR}Delete RAM:romsrc.rom QUIET
+echo "--- smash_read_bank_new: {BIN}smash read bank {BANK} file RAM:bank_new.rom yes" >>RAM:kstest_{M}.log
+{BIN}smash read bank {BANK} file RAM:bank_new.rom yes >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_read_bank_new FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_read_bank_new PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- ftp_put_bank_new: {BIN}smashftp put RAM:bank_new.rom {DIR}/{M}_bank_new.rom" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:bank_new.rom {DIR}/{M}_bank_new.rom >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_put_bank_new FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_put_bank_new PASS" >>RAM:kstest_{M}.log
+ENDIF
+{CDIR}Delete RAM:bank_new.rom QUIET
+echo "=== {M} kstest_basic done" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:kstest_{M}.log {DIR}/{M}_basic.txt
+{CDIR}Delete RAM:kstest_{M}.log QUIET

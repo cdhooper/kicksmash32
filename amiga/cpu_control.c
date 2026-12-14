@@ -24,11 +24,7 @@
 #define CIAA_TBLO        ADDR8(0x00bfe601)
 #define CIAA_TBHI        ADDR8(0x00bfe701)
 
-#ifdef _DCC
-#define ASM_NOP
-#else
 #define ASM_NOP __asm volatile("nop");
-#endif
 
 typedef unsigned int uint;
 
@@ -102,7 +98,7 @@ get_cpu(void)
 void
 cpu_control_init(void)
 {
-#if !defined(_DCC) && !defined(STANDALONE)
+#ifndef STANDALONE
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Warray-bounds="
     SysBase = *(struct ExecBase **)4UL;

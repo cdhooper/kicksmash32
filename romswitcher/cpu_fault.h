@@ -3,21 +3,6 @@
 #endif /* _CPU_FAULT_H */
 
 #ifdef AMIGA
-#ifdef _DCC
-void CPU_FAULT_ALINE(void);
-void CPU_FAULT_ADDR(void);
-void CPU_FAULT_CHK(void);
-void CPU_FAULT_DIV0(void);
-void CPU_FAULT_FLINE(void);
-void CPU_FAULT_FMT(void);
-void CPU_FAULT_FDIV(void);
-void CPU_FAULT_FPCP(void);
-void CPU_FAULT_FPUC(void);
-void CPU_FAULT_ILL_INST(void);
-void CPU_FAULT_PRIV(void);
-void CPU_FAULT_TRAP(void);
-void CPU_FAULT_TRAPV(void);
-#else /* !_DCC */
 #define CPU_FAULT_ALINE()    __asm(".word 0xa000");
 #define CPU_FAULT_ADDR()     __asm("lea.l 0x1(pc),a0\n\t" \
                                    "jmp (a0)"::: "a0");
@@ -47,5 +32,4 @@ void CPU_FAULT_TRAPV(void);
 #define CPU_FAULT_TRAPV()    __asm("move.l #0x7fffffff, d0\n\t\n\t" \
                                    "addq.l #2, d0\n\t\n\t" \
                                    "trapv"::: "d0");
-#endif
 #endif

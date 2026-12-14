@@ -1,0 +1,42 @@
+.key M/A,FW/A,BIN/K,CDIR/K,DIR/K
+.bra {
+.ket }
+.def BIN "SYS:Util/"
+.def CDIR "C:"
+.def DIR "kstest"
+; kstest_fwwrite - update KickSmash firmware with "smash -y fwwrite"
+;   M     machine name, used in result file names (e.g. amiga1)
+;   FW    firmware file for smashftp get (relative to the server's home)
+;   BIN, CDIR, DIR as in kstest_basic (CDIR must hold Wait and Delete)
+; The log is sent to <DIR>/<M>_fwwrite.txt. Wait is made resident first
+; because the firmware update briefly disconnects the hostsmash server.
+failat 21
+resident {CDIR}Wait PURE
+echo "=== {M} kstest_fwwrite start" >RAM:kstest_{M}.log
+echo "--- ftp_get_fw: {BIN}smashftp get {FW} RAM:fw.bin" >>RAM:kstest_{M}.log
+{BIN}smashftp get {FW} RAM:fw.bin >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT ftp_get_fw FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT ftp_get_fw PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- smash_fwwrite: {BIN}smash -y fwwrite RAM:fw.bin" >>RAM:kstest_{M}.log
+{BIN}smash -y fwwrite RAM:fw.bin >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_fwwrite FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_fwwrite PASS" >>RAM:kstest_{M}.log
+ENDIF
+echo "--- smash_id_after: {BIN}smash -i" >>RAM:kstest_{M}.log
+{BIN}smash -i >>RAM:kstest_{M}.log
+IF WARN
+  echo "RESULT smash_id_after FAIL" >>RAM:kstest_{M}.log
+ELSE
+  echo "RESULT smash_id_after PASS" >>RAM:kstest_{M}.log
+ENDIF
+{CDIR}Delete RAM:fw.bin QUIET
+; smashftp put right after the update gets "UNAVAIL" while the server reconnects
+Wait 10
+echo "=== {M} kstest_fwwrite done" >>RAM:kstest_{M}.log
+{BIN}smashftp put RAM:kstest_{M}.log {DIR}/{M}_fwwrite.txt
+{CDIR}Delete RAM:kstest_{M}.log QUIET

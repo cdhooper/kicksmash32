@@ -16,21 +16,15 @@
 #include "util.h"
 #include "cache.h"
 #else
-#ifndef _DCC
 #include <devices/cd.h>
 #include <inline/timer.h>
 #include <inline/exec.h>
 #include <inline/dos.h>
 #endif
-#endif
 
 #define BIT(x) (1U << (x))
 
-#ifdef _DCC
-#define ASM_NOP
-#else
 #define ASM_NOP __asm volatile("nop");
-#endif
 
 #ifdef STANDALONE
 /* Standalone is always in supervisor state */
@@ -159,7 +153,6 @@ unsigned int get_cpu(void);
 #endif
 void cia_spin(unsigned int ticks);
 
-#ifndef _DCC
 #define NO_INLINE __attribute__ ((noinline))
 #define OK_UNUSED __attribute__ ((unused))
 
@@ -566,48 +559,7 @@ swap32(uint32_t val)
 }
 #endif /* !__VBCC__ */
 
-#endif  /* !_DCC */
 
-#ifdef _DCC
-uint32_t cpu_get_cacr(void);
-void     cpu_set_cacr(uint32_t value);
-uint32_t cpu_get_dtt0(void);
-void     cpu_set_dtt0(uint32_t value);
-uint32_t cpu_get_dtt1(void);
-void     cpu_set_dtt1(uint32_t value);
-uint32_t cpu_get_itt0(void);
-void     cpu_set_itt0(uint32_t value);
-uint32_t cpu_get_itt1(void);
-void     cpu_set_itt1(uint32_t value);
-uint32_t cpu_get_pcr(void);
-void     cpu_set_pcr(uint32_t value);
-uint16_t cpu_get_sr(void);
-void     cpu_set_sr(uint16_t value);
-uint32_t cpu_get_tc(void);
-void     cpu_set_tc(uint32_t value);
-uint32_t cpu_get_tt0(void);
-void     cpu_set_tt0(uint32_t value);
-uint32_t cpu_get_tt1(void);
-void     cpu_set_tt1(uint32_t value);
-uint32_t cpu_get_vbr(void);
-void     cpu_set_vbr(uint32_t value);
-uint32_t fpu_get_fpsr(void);
-void     fpu_set_fpsr(uint32_t value);
-void     cpu_cache_flush_040(void);
-void     cpu_cache_flush_040_data(void);
-void     cpu_cache_flush_040_inst(void);
-void     cpu_cache_invalidate_040(void);
-void     cpu_cache_invalidate_040_inst(void);
-void     cpu_cache_invalidate_040_data(void);
-void     flush_tlb_030(void);
-void     flush_tlb_040(void);
-void     mem_copy8(void *dst, void *src);
-void     mem_copy16(void *dst, void *src);
-void     mem_copy32(void *dst, void *src);
-uint16_t swap16(uint16_t value);
-uint32_t swap32(uint32_t value);
-#else
-#endif
 
 void cpu_cache_flush(void);
 

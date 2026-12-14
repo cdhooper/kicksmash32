@@ -258,7 +258,7 @@ phys_mem_write(uint64_t addr, uint width, void *bufp)
 }
 #endif
 
-#if defined (AMIGAOS) && !defined(_DCC)
+#ifdef AMIGAOS
 /*
  * void trap_handler(cpu frame, uint32_t trap#)
  *
@@ -314,4 +314,4 @@ __asm("rte                         \n" // return from exception
       "add.l   #1,_mem_fault_count \n" // increment fault count
       "addq    #4,sp               \n" // remove exception number from SSP
       "rte");
-#endif /* AMIGAOS && !_DCC */
+#endif /* AMIGAOS */
