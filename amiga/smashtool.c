@@ -14,6 +14,8 @@
  *     byte swapping of the image
  *   - Set the Amiga clock from the USB host or from KickSmash, or save
  *     the Amiga clock to KickSmash
+ *   - Update the KickSmash firmware from a firmware file, save the
+ *     firmware to a file, or verify the firmware against a file
  *
  * Copyright 2026 Chris Hooper. This program and source may be used
  * and distributed freely, for any purpose which benefits the Amiga
@@ -75,6 +77,7 @@ const char *version = "\0$VER: smashtool "VERSION" ("BUILD_DATE") "
 #include "sm_msg.h"
 #include "cpu_control.h"
 #include "smash_flash.h"
+#include "smash_fw.h"
 
 #ifndef BIT
 #define BIT(x) (1U << (x))
@@ -151,6 +154,9 @@ const char *version = "\0$VER: smashtool "VERSION" ("BUILD_DATE") "
 #define MENU_CLOCK_FROM_KS   10
 #define MENU_CLOCK_TO_KS     11
 #define MENU_UNMERGE_ALL     12
+#define MENU_FW_WRITE        13
+#define MENU_FW_READ         14
+#define MENU_FW_VERIFY       15
 #define MENU_SWAP            0x100  // Low bits are SWAP_* mode
 #define MENU_MERGE           0x200  // Low bits are MERGE_RANGE()
 #define MENU_UNMERGE         0x300  // Low bits are MERGE_RANGE()
@@ -288,6 +294,7 @@ static char  window_title[40];
 static char  status_text[STATUS_CHARS + 1];
 static char  rom_filename[256];   // ROM file name kept across gadget rebuild
 static char  op_filename[256];    // ROM file name of operation in progress
+static char  fw_filename[256];    // Firmware file name of last operation
 static int   prog_percent = -1;  // -1 when no operation has been started
 static uint  prog_fill;
 static uint  verify_after = 1;
@@ -307,6 +314,7 @@ static uint        timeout_bank_saved;
 
 static void draw_status(void);
 static void draw_progress(void);
+static void draw_id(void);
 static void draw_bank_column(uint col);
 static void draw_window(void);
 
@@ -2129,6 +2137,498 @@ select_file(void)
 
 
 /* ------------------------------------------------------------------------
+ * KickSmash firmware
+ * ------------------------------------------------------------------------ */
+
+#define FW_FILE_MAX_SIZE (1 << 20)  // Largest file accepted as firmware
+
+/*
+ * fw_select_file
+ * --------------
+ * Open a file requester for the user to choose the KickSmash firmware
+ * file to read, or (if save is set) to write. The name is left in
+ * fw_filename. Returns non-zero if a file was chosen.
+ */
+static uint
+fw_select_file(const char *title, uint save)
+{
+    struct FileRequester *fr;
+    char                  drawer[256];
+    uint                  chosen = 0;
+
+    if (AslBase == NULL) {
+        show_error("asl.library could not be opened.");
+        return (0);
+    }
+
+    /* Start the requester at the location of the previous firmware file */
+    strcpy(drawer, fw_filename);
+    *PathPart((STRPTR) drawer) = '\0';
+
+    fr = AllocAslRequestTags(ASL_FileRequest,
+                             ASLFR_Window, (ULONG) window,
+                             ASLFR_SleepWindow, TRUE,
+                             ASLFR_TitleText, (ULONG) title,
+                             ASLFR_InitialDrawer, (ULONG) drawer,
+                             ASLFR_InitialFile,
+                                 (ULONG) FilePart((STRPTR) fw_filename),
+                             ASLFR_DoSaveMode, save ? TRUE : FALSE,
+                             ASLFR_RejectIcons, TRUE,
+                             TAG_DONE);
+    if (fr == NULL) {
+        show_error("Failed to open file requester");
+        return (0);
+    }
+    if (AslRequest(fr, NULL) && (fr->fr_File[0] != '\0')) {
+        strncpy(drawer, (char *) fr->fr_Drawer, sizeof (drawer) - 1);
+        drawer[sizeof (drawer) - 1] = '\0';
+        if (AddPart((STRPTR) drawer, fr->fr_File, sizeof (drawer))) {
+            strcpy(fw_filename, drawer);
+            chosen = 1;
+        } else {
+            show_error("File name is too long");
+        }
+    }
+    FreeAslRequest(fr);
+    return (chosen);
+}
+
+/*
+ * fw_id_text
+ * ----------
+ * Returns the firmware version and build date/time of a smash_id_t as
+ * text. Each call uses one of two static buffers, so that two results
+ * may be used at the same time.
+ */
+static const char *
+fw_id_text(const smash_id_t *sid)
+{
+    static char  bufs[2][48];
+    static uint  which;
+    char        *buf = bufs[which ^= 1];
+
+    sprintf(buf, "%u.%u built %02u%02u-%02u-%02u %02u:%02u:%02u",
+            sid->si_ks_version[0], sid->si_ks_version[1],
+            sid->si_ks_date[0], sid->si_ks_date[1],
+            sid->si_ks_date[2], sid->si_ks_date[3],
+            sid->si_ks_time[0], sid->si_ks_time[1], sid->si_ks_time[2]);
+    return (buf);
+}
+
+/*
+ * fw_file_load
+ * ------------
+ * Read the firmware file into memory allocated with AllocMem() and
+ * identify it. The caller must FreeMem() the buffer when done.
+ * Returns non-zero on failure, which has been reported to the user.
+ */
+static uint
+fw_file_load(uint8_t **fbufp, uint *fbuf_sizep, smash_id_t *file_id)
+{
+    const char *name = (const char *) FilePart((STRPTR) fw_filename);
+    uint8_t    *fbuf;
+    LONG        fsize;
+    BPTR        fh;
+
+    fh = Open((STRPTR) fw_filename, MODE_OLDFILE);
+    if (fh == 0) {
+        show_error("Failed to open \"%s\"\n%s", name, dos_error());
+        return (1);
+    }
+    fsize = file_size(fh);
+    if ((fsize <= 0) || (fsize > FW_FILE_MAX_SIZE)) {
+        Close(fh);
+        if (fsize <= 0)
+            show_error("\"%s\" is empty or its size could not be "
+                       "determined.", name);
+        else
+            show_error("\"%s\" is too large to be KickSmash firmware.", name);
+        return (1);
+    }
+    fbuf = AllocMem(fsize, MEMF_PUBLIC);
+    if (fbuf == NULL) {
+        Close(fh);
+        show_error("Failed to allocate memory");
+        return (1);
+    }
+    if (Read(fh, fbuf, fsize) != fsize) {
+        show_error("Failed to read \"%s\"\n%s", name, dos_error());
+        Close(fh);
+        FreeMem(fbuf, fsize);
+        return (1);
+    }
+    Close(fh);
+
+    if (fw_file_identify(fbuf, fsize, file_id) != FW_STATUS_OK) {
+        show_error("\"%s\" is not a KickSmash firmware image.", name);
+        FreeMem(fbuf, fsize);
+        return (1);
+    }
+    *fbufp      = fbuf;
+    *fbuf_sizep = fsize;
+    return (0);
+}
+
+/*
+ * fw_get_id
+ * ---------
+ * Identify the firmware which KickSmash is running. Returns non-zero on
+ * failure, which has been reported to the user.
+ */
+static uint
+fw_get_id(smash_id_t *kid)
+{
+    uint rc = fw_identify(kid);
+
+    if (rc != 0)
+        show_error("KickSmash is not answering\n%s", smash_err(rc));
+    return (rc);
+}
+
+/*
+ * fw_progress_begin
+ * -----------------
+ * Begin a new phase of a firmware operation: update the status text and
+ * reset the progress bar.
+ */
+static void
+fw_progress_begin(const char *what)
+{
+    prog_percent = 0;
+    prog_fill    = 0;
+    set_status("%s KickSmash firmware", what);
+    draw_progress();
+}
+
+/*
+ * fw_progress_cb
+ * --------------
+ * Progress callback of the firmware routines. If arg is not NULL, the
+ * operation may not be stopped by the user.
+ */
+static uint
+fw_progress_cb(uint done, uint total, void *arg)
+{
+    progress_update(done, total);
+    if (poll_abort() && (arg == NULL) && (done < total))
+        return (1);
+    return (0);
+}
+
+/*
+ * fw_show_failure
+ * ---------------
+ * Report the failure of a firmware transfer with KickSmash.
+ */
+static void
+fw_show_failure(const char *what, uint status)
+{
+    switch (status) {
+        case FW_STATUS_MSG:
+            show_error("KickSmash failure during firmware %s\n"
+                       "at offset 0x%x: %s", what, fw_diag.fwd_offset,
+                       smash_err(fw_diag.fwd_rc));
+            break;
+        case FW_STATUS_BAD_REPLY:
+            show_error("Unexpected reply from KickSmash during\n"
+                       "firmware %s at offset 0x%x", what,
+                       fw_diag.fwd_offset);
+            break;
+        case FW_STATUS_NO_MEM:
+            show_error("Failed to allocate memory");
+            break;
+        case FW_STATUS_MISMATCH:
+            show_error("KickSmash firmware does not match \"%s\"\n"
+                       "%u bytes differ, first at offset 0x%x",
+                       FilePart((STRPTR) fw_filename),
+                       fw_diag.fwd_miscompares, fw_diag.fwd_first_bad);
+            break;
+    }
+}
+
+/*
+ * fw_verify
+ * ---------
+ * Compare the firmware in KickSmash with the firmware image in memory,
+ * and report the result. prefix begins the status line on success.
+ * Returns non-zero if the firmware was not verified.
+ */
+static uint
+fw_verify(const uint8_t *fbuf, uint fw_size, const char *prefix)
+{
+    uint status;
+
+    fw_progress_begin("Verifying");
+    status = fw_verify_image(fbuf, fw_size, fw_progress_cb, NULL);
+    switch (status) {
+        case FW_STATUS_OK:
+            set_status("%s (%u bytes)", prefix, fw_size);
+            break;
+        case FW_STATUS_STOPPED:
+            set_status("Firmware verify stopped");
+            break;
+        case FW_STATUS_MISMATCH:
+            set_status("Firmware does not match file");
+            break;
+        default:
+            set_status("Firmware verify failed");
+            break;
+    }
+    fw_show_failure("verify", status);
+    return (status != FW_STATUS_OK);
+}
+
+/*
+ * op_fw_verify
+ * ------------
+ * Verify that the firmware in KickSmash matches a firmware file. If the
+ * version, build date/time, or size of the running firmware differ from
+ * the file, that is reported without reading the firmware.
+ */
+static void
+op_fw_verify(void)
+{
+    smash_id_t kid;
+    smash_id_t file_id;
+    uint8_t   *fbuf;
+    uint       fbuf_size;
+    uint       in_updater;
+
+    if (!fw_select_file("Firmware file to verify", 0) ||
+        fw_file_load(&fbuf, &fbuf_size, &file_id))
+        return;
+
+    if (fw_get_id(&kid) != 0)
+        goto done;
+
+    /*
+     * The updater reports its own version and build date/time, but the
+     * size of the firmware in flash, so only the size can be checked.
+     */
+    in_updater = fw_in_updater(&kid);
+    if (in_updater ? (kid.si_size != file_id.si_size) :
+                     !fw_id_match(&kid, &file_id)) {
+        set_status("Firmware does not match file");
+        show_error("KickSmash firmware does not match \"%s\"\n\n"
+                   "%s %s  Size %u\n"
+                   "File:    %s  Size %u",
+                   FilePart((STRPTR) fw_filename),
+                   in_updater ? "Updater:" : "Running:",
+                   fw_id_text(&kid), (uint) kid.si_size,
+                   fw_id_text(&file_id), (uint) file_id.si_size);
+        goto done;
+    }
+
+    set_busy(1);
+    (void) fw_verify(fbuf, file_id.si_size, "Firmware matches file");
+    set_busy(0);
+done:
+    FreeMem(fbuf, fbuf_size);
+}
+
+/*
+ * op_fw_read
+ * ----------
+ * Save the firmware in KickSmash to a file.
+ */
+static void
+op_fw_read(void)
+{
+    const char *name;
+    smash_id_t  kid;
+    uint8_t    *rbuf;
+    uint        fw_size;
+    uint        offset;
+    uint        len;
+    uint        failed = 1;
+    BPTR        lock;
+    BPTR        fh;
+
+    if (fw_get_id(&kid) != 0)
+        return;
+    fw_size = kid.si_size;
+    if (fw_size == 0) {
+        show_error("KickSmash reported a firmware size of 0.\n"
+                   "Its firmware may be too old to be read.");
+        return;
+    }
+
+    if (!fw_select_file("Save firmware to file", 1))
+        return;
+    name = (const char *) FilePart((STRPTR) fw_filename);
+
+    lock = Lock((STRPTR) fw_filename, ACCESS_READ);
+    if (lock != 0) {
+        UnLock(lock);
+        if (ask("Replace|Cancel", "\"%s\" already exists.\nReplace it with "
+                "the KickSmash firmware?", name) == 0) {
+            return;
+        }
+    }
+
+    rbuf = AllocMem(FW_READ_BUF_SIZE, MEMF_PUBLIC);
+    if (rbuf == NULL) {
+        show_error("Failed to allocate memory");
+        return;
+    }
+    fh = Open((STRPTR) fw_filename, MODE_NEWFILE);
+    if (fh == 0) {
+        show_error("Failed to open \"%s\" for write\n%s", name, dos_error());
+        FreeMem(rbuf, FW_READ_BUF_SIZE);
+        return;
+    }
+
+    set_busy(1);
+    memset(&fw_diag, 0, sizeof (fw_diag));
+    fw_progress_begin("Reading");
+    for (offset = 0; offset < fw_size; offset += len) {
+        if (fw_progress_cb(offset, fw_size, NULL)) {
+            set_status("Firmware read stopped");
+            goto fail;
+        }
+        len = fw_read_chunk(offset, fw_size, rbuf);
+        if (len == 0) {
+            set_status("Firmware read failed");
+            fw_show_failure("read", (fw_diag.fwd_rc != 0) ?
+                            FW_STATUS_MSG : FW_STATUS_BAD_REPLY);
+            goto fail;
+        }
+        if (Write(fh, rbuf + sizeof (ks_fw_rw_t), len) != (LONG) len) {
+            set_status("Firmware read failed");
+            show_error("Failed to write to \"%s\"\n%s", name, dos_error());
+            goto fail;
+        }
+    }
+    (void) fw_progress_cb(fw_size, fw_size, NULL);
+    failed = 0;
+    set_status("Firmware saved to file (%u bytes)", fw_size);
+
+fail:
+    Close(fh);
+    if (failed)
+        DeleteFile((STRPTR) fw_filename);  // Do not leave a partial image
+    FreeMem(rbuf, FW_READ_BUF_SIZE);
+    set_busy(0);
+}
+
+/*
+ * op_fw_write
+ * -----------
+ * Update the KickSmash firmware from a firmware file. The KickSmash
+ * firmware updater is started, the image is sent to it, and KickSmash is
+ * then restarted in the new firmware, which is verified against the file.
+ * The Amiga continues to run during the update.
+ *
+ * The write may not be stopped by the user, as that would leave KickSmash
+ * in its firmware updater with incomplete firmware.
+ */
+static void
+op_fw_write(void)
+{
+    smash_id_t kid;
+    smash_id_t file_id;
+    uint8_t   *fbuf;
+    uint       fbuf_size;
+    uint       fw_size;
+    uint       in_updater;
+    uint       status;
+    uint       rc;
+
+    if (!fw_select_file("Firmware file to write", 0) ||
+        fw_file_load(&fbuf, &fbuf_size, &file_id))
+        return;
+    fw_size = file_id.si_size;
+
+    if (fw_get_id(&kid) != 0)
+        goto done;
+    in_updater = fw_in_updater(&kid);
+    if (!in_updater && ((kid.si_features & SID_FEATURE_CAN_FW_UPDATE) == 0)) {
+        show_error("The firmware which KickSmash is running does not\n"
+                   "support firmware update from the Amiga.");
+        goto done;
+    }
+
+    if (ask("Write|Cancel",
+            "Write firmware \"%s\" to KickSmash?\n\n"
+            "%s %s\n"
+            "File:    %s\n\n"
+            "Do not reset or power off the Amiga during the update.",
+            FilePart((STRPTR) fw_filename),
+            in_updater ? "Updater:" : "Running:",
+            fw_id_text(&kid), fw_id_text(&file_id)) == 0) {
+        goto done;
+    }
+
+    set_busy(1);
+    GT_SetGadgetAttrs(gadget_stop, window, NULL, GA_Disabled, TRUE, TAG_DONE);
+
+    /* Start the firmware updater, unless it's already running */
+    if (!in_updater) {
+        set_status("Starting KickSmash firmware updater");
+        rc = fw_reboot(KS_CMD_FW_UNLOCK, 1, &kid);
+        if (rc != 0) {
+            set_status("Firmware write failed");
+            show_error("KickSmash firmware updater did not start\n%s",
+                       smash_err(rc));
+            goto fail;
+        }
+    }
+
+    fw_progress_begin("Writing");
+    status = fw_write_image(fbuf, fw_size, fw_progress_cb, &kid);
+    if (status != FW_STATUS_OK) {
+        set_status("Firmware write failed");
+        fw_show_failure("write", status);
+        show_error("The firmware write is incomplete. The KickSmash\n"
+                   "firmware updater is still running.\n\n"
+                   "Use Firmware / Write again to complete the update.");
+        goto fail;
+    }
+
+    /* Restart KickSmash in the new firmware */
+    set_status("Starting new KickSmash firmware");
+    rc = fw_reboot(KS_CMD_FW_LOCK, 0, &kid);
+    if (rc != 0) {
+        set_status("Firmware write failed");
+        show_error("KickSmash did not restart in the new firmware\n%s",
+                   smash_err(rc));
+        goto fail;
+    }
+
+    /* Show the version of the firmware which is now running */
+    memcpy(id.si_ks_version, kid.si_ks_version, sizeof (id.si_ks_version));
+    memcpy(id.si_ks_date, kid.si_ks_date, sizeof (id.si_ks_date));
+    memcpy(id.si_ks_time, kid.si_ks_time, sizeof (id.si_ks_time));
+    memcpy(id_saved.si_ks_version, kid.si_ks_version,
+           sizeof (id.si_ks_version));
+    memcpy(id_saved.si_ks_date, kid.si_ks_date, sizeof (id.si_ks_date));
+    memcpy(id_saved.si_ks_time, kid.si_ks_time, sizeof (id.si_ks_time));
+    draw_id();
+
+    if (!fw_id_match(&kid, &file_id)) {
+        set_status("Firmware does not match file");
+        show_error("KickSmash firmware does not match \"%s\"\n\n"
+                   "Running: %s  Size %u\n"
+                   "File:    %s  Size %u",
+                   FilePart((STRPTR) fw_filename),
+                   fw_id_text(&kid), (uint) kid.si_size,
+                   fw_id_text(&file_id), (uint) file_id.si_size);
+        goto fail;
+    }
+
+    /* The verify may be stopped */
+    op_abort = 0;
+    GT_SetGadgetAttrs(gadget_stop, window, NULL, GA_Disabled, FALSE, TAG_DONE);
+    (void) fw_verify(fbuf, fw_size, "Firmware written and verified");
+
+fail:
+    set_busy(0);
+done:
+    FreeMem(fbuf, fbuf_size);
+}
+
+
+/* ------------------------------------------------------------------------
  * Clock
  * ------------------------------------------------------------------------ */
 
@@ -3104,6 +3604,11 @@ static struct NewMenu newmenus[] = {
     MENU_ITEM("Unmerge 0-7", NULL, MENU_UNMERGE | MERGE_RANGE(0, 7)),
     MENU_ITEM("Unmerge All", NULL, MENU_UNMERGE_ALL),
 
+    MENU_TITLE("Firmware"),
+    MENU_ITEM("Write",  NULL, MENU_FW_WRITE),
+    MENU_ITEM("Read",   NULL, MENU_FW_READ),
+    MENU_ITEM("Verify", NULL, MENU_FW_VERIFY),
+
     { NM_END, NULL, NULL, 0, 0, NULL },
 };
 
@@ -3206,6 +3711,15 @@ handle_menu(UWORD code)
                 break;
             case MENU_UNMERGE_ALL:
                 bank_unmerge_all();
+                break;
+            case MENU_FW_WRITE:
+                op_fw_write();
+                break;
+            case MENU_FW_READ:
+                op_fw_read();
+                break;
+            case MENU_FW_VERIFY:
+                op_fw_verify();
                 break;
         }
     }

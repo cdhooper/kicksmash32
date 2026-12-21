@@ -21,13 +21,14 @@ ROM_OBJDIR   := objs.rom
 ROM_OBJDIR_D := objs.rom_d
 NETDRV_OBJDIR := objs.netdrv
 CRC32_C      := ../fw/crc32.c
-SMASH_SRCS   := smash.c smash_flash.c smash_flash_cli.c sm_msg.c \
+SMASH_SRCS   := smash.c smash_flash.c smash_flash_cli.c smash_fw.c sm_msg.c \
 		sm_msg_core.c cpu_control.c $(CRC32_C)
 SMASH_HDRS   := cpu_control.h sm_msg.h sm_file.h host_cmd.h smash.h \
-		smash_flash.h smash_flash_cli.h ../fw/smash_cmd.h ../fw/crc32.h
-STOOL_SRCS   := smashtool.c smash_flash.c sm_msg.c sm_msg_core.c \
+		smash_flash.h smash_flash_cli.h smash_fw.h ../fw/smash_cmd.h \
+		../fw/crc32.h
+STOOL_SRCS   := smashtool.c smash_flash.c smash_fw.c sm_msg.c sm_msg_core.c \
 		cpu_control.c $(CRC32_C)
-STOOL_HDRS   := cpu_control.h sm_msg.h host_cmd.h smash_flash.h \
+STOOL_HDRS   := cpu_control.h sm_msg.h host_cmd.h smash_flash.h smash_fw.h \
                 ../fw/smash_cmd.h ../fw/crc32.h
 FS_SRCS      := fs_hand.c fs_timer.c fs_vol.c fs_packet.c \
 		printf.c sm_msg.c sm_msg_core.c sm_file.c cpu_control.c $(CRC32_C)

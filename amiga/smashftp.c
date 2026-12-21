@@ -69,9 +69,12 @@ static const char cmd_get_help[] =
 "    get <name1> <name2> <name3...>  - get multiple files from remote\n"
 "    get [path/]<pat*>               - get remote files matching wildcard\n"
 "    get <pat*> <localdir>           - get matching files to local dir\n"
+"    get <dir>                       - get remote directory and its contents\n"
+"    get <dir> <localdir>            - get remote directory as local dir\n"
 "    get -c <name...>                - continue (resume) a partial get\n"
 "Options:\n"
 "    -c, --continue  resume getting a partial local file (append to it)\n"
+"    -r, --recursive directories matching a wildcard are also transferred\n"
 "Wildcards '*' (any) and '?' (any one character) may be used in the filename\n"
 ;
 
@@ -83,9 +86,12 @@ static const char cmd_put_help[] =
 "    put <name1> <name2> <name3...>  - send multiple files to remote dir\n"
 "    put [path/]<pat*>               - send local files matching wildcard\n"
 "    put <pat*> <remotedir>          - send matching files to remote dir\n"
+"    put <dir>                       - send local directory and its contents\n"
+"    put <dir> <remotedir>           - send local directory as remote dir\n"
 "    put -c <name...>                - continue (resume) a partial put\n"
 "Options:\n"
 "    -c, --continue  resume sending a partial remote file (append to it)\n"
+"    -r, --recursive directories matching a wildcard are also transferred\n"
 "Wildcards '*' (any) and '?' (any one character) may be used in the filename\n"
 ;
 
@@ -1973,13 +1979,318 @@ failed_to_read:
     return (rc);
 }
 
+static rc_t put_file(const char *src, const char *dst, uint resume);
+rc_t mkdir_work(const char *name, uint flag_path);
+rc_t lmkdir_work(const char *name, uint flag_path);
+
+/* A directory which is waiting to be transferred by xfer_tree() */
+typedef struct tree_dir {
+    struct tree_dir *td_next;
+    char            *td_src;  // Source directory (malloc'd)
+    char            *td_dst;  // Destination directory (malloc'd)
+} tree_dir_t;
+
+/*
+ * path_join
+ * ---------
+ * Returns a malloc'd path of name within dir. A separator is added only
+ * if dir does not already end with one. An empty dir is the current
+ * directory.
+ */
+static char *
+path_join(const char *dir, const char *name)
+{
+    uint  dirlen = strlen(dir);
+    char *path   = malloc(dirlen + strlen(name) + 2);
+
+    if (path == NULL) {
+        printf("malloc(%u) failure\n", dirlen + strlen(name) + 2);
+        return (NULL);
+    }
+    memcpy(path, dir, dirlen);
+    if ((dirlen > 0) && (dir[dirlen - 1] != '/') && (dir[dirlen - 1] != ':'))
+        path[dirlen++] = '/';
+    strcpy(path + dirlen, name);
+    return (path);
+}
+
+/*
+ * tree_basename
+ * -------------
+ * Returns a malloc'd copy of the final name in a directory path, without
+ * any trailing slash. The name is empty if the path has no final name
+ * (examples: "Work:", "/", ".", and "..").
+ */
+static char *
+tree_basename(const char *path)
+{
+    uint        len = strlen(path);
+    const char *ptr;
+    char       *name;
+
+    while ((len > 0) && (path[len - 1] == '/'))
+        len--;
+    for (ptr = path + len; ptr > path; ptr--)
+        if ((ptr[-1] == '/') || (ptr[-1] == ':'))
+            break;
+    len -= ptr - path;
+    if (((len == 1) && (ptr[0] == '.')) ||
+        ((len == 2) && (ptr[0] == '.') && (ptr[1] == '.')))
+        len = 0;
+
+    name = malloc(len + 1);
+    if (name == NULL) {
+        printf("malloc(%u) failure\n", len + 1);
+        return (NULL);
+    }
+    memcpy(name, ptr, len);
+    name[len] = '\0';
+    return (name);
+}
+
+typedef struct {
+    wild_list_t tc_wl;        // Collected names
+    uint        tc_is_local;  // Scan is of a local directory
+} tree_collect_t;
+
+/*
+ * tree_collect_cb
+ * ---------------
+ * Scan callback which appends the name (not the full path) of each file
+ * and directory to a wild_list_t. Objects which can not be transferred
+ * (devices, sockets, local soft links, etc) are skipped. A remote link
+ * is transferred as the file it refers to.
+ */
 static rc_t
-get_files(const char *src, const char *dst, uint resume)
+tree_collect_cb(void *arg, const char *prefix, const char *name, uint isdir,
+                void *ent)
+{
+    tree_collect_t *tc = (tree_collect_t *) arg;
+    char           *copy;
+
+    UNUSED(prefix);
+    if (tc->tc_is_local) {
+        struct FileInfoBlock *fib = ent;
+        if (fib->fib_DirEntryType == ST_SOFTLINK) {
+            printf("Skipping soft link %s\n", name);
+            return (RC_SUCCESS);
+        }
+    } else {
+        hm_fdirent_t *dent = ent;
+        if (!isdir && (dent->hmd_type != HM_TYPE_FILE) &&
+            (dent->hmd_type != HM_TYPE_LINK) &&
+            (dent->hmd_type != HM_TYPE_HLINK)) {
+            printf("Skipping non-file %s\n", name);
+            return (RC_SUCCESS);
+        }
+    }
+    copy = strdup(name);
+    if (copy == NULL) {
+        printf("strdup failure\n");
+        return (RC_FAILURE);
+    }
+    return (wild_list_add(&tc->tc_wl, copy, isdir));
+}
+
+/*
+ * tree_dir_push
+ * -------------
+ * Adds a directory to the list of those waiting to be transferred. The
+ * list takes ownership of the malloc'd src and dst names, even if this
+ * function fails. Returns the new entry, or NULL on failure.
+ */
+static tree_dir_t *
+tree_dir_push(tree_dir_t **where, char *src, char *dst)
+{
+    tree_dir_t *td = NULL;
+
+    if ((src != NULL) && (dst != NULL))
+        td = malloc(sizeof (*td));
+    if (td == NULL) {
+        if ((src != NULL) && (dst != NULL))
+            printf("malloc(%u) failure\n", sizeof (*td));
+        if (src != NULL)
+            free(src);
+        if (dst != NULL)
+            free(dst);
+        return (NULL);
+    }
+    td->td_src  = src;
+    td->td_dst  = dst;
+    td->td_next = *where;
+    *where = td;
+    return (td);
+}
+
+/*
+ * xfer_tree
+ * ---------
+ * Transfers a directory and everything below it: from the remote to the
+ * local Amiga (is_put == 0), or from the local Amiga to the remote.
+ *
+ * If dst is NULL or ".", the directory is created with the same name in
+ * the current destination directory. Otherwise, dst is the destination
+ * directory itself (it is created if it does not exist, and is added to
+ * if it does), unless into is set, in which case the directory is created
+ * with the same name inside of dst. Repeating a transfer thus has the
+ * same destination, which is what allows it to be resumed.
+ *
+ * Directories are not walked by recursion, as the Amiga stack is small.
+ * Instead, a list of directories remaining to be transferred is kept.
+ * A file which fails to transfer does not stop the transfer of the rest.
+ */
+static rc_t
+xfer_tree(const char *src, const char *dst, uint resume, uint is_put,
+          uint into)
+{
+    tree_dir_t *head = NULL;
+    char       *base;
+    char       *top;
+    rc_t        rc = RC_SUCCESS;
+    uint        nfiles = 0;
+    uint        ndirs = 0;
+    uint        nfailed = 0;
+
+    base = tree_basename(src);
+    if (base == NULL)
+        return (RC_FAILURE);
+    if ((dst == NULL) || (strcmp(dst, ".") == 0))
+        top = strdup(base);
+    else if (into)
+        top = path_join(dst, base);
+    else
+        top = strdup(dst);
+    free(base);
+    if (tree_dir_push(&head, strdup(src), top) == NULL)
+        return (RC_FAILURE);
+
+    while (head != NULL) {
+        tree_dir_t    *td  = head;
+        tree_dir_t   **ins;
+        tree_collect_t tc;
+        char          *pattern;
+        uint           cur;
+        uint           nmatch;
+        rc_t           rc2;
+
+        head = td->td_next;
+        ins  = &head;  // Subdirectories are handled next, in order found
+
+        memset(&tc, 0, sizeof (tc));
+        tc.tc_is_local = is_put;
+
+        /* Create the destination directory, if it does not exist */
+        if (td->td_dst[0] != '\0') {
+            if (is_put) {
+                if (!is_remote_dir(td->td_dst))
+                    rc2 = mkdir_work(td->td_dst, 0);
+                else
+                    rc2 = RC_SUCCESS;
+            } else {
+                if (!is_dir(td->td_dst))
+                    rc2 = lmkdir_work(td->td_dst, 0);
+                else
+                    rc2 = RC_SUCCESS;
+            }
+            if (rc2 != RC_SUCCESS) {
+                rc = RC_FAILURE;
+                nfailed++;
+                goto next_dir;
+            }
+        }
+        ndirs++;
+
+        /* Get the names of everything in the source directory */
+        pattern = path_join(td->td_src, "*");
+        if (pattern == NULL) {
+            rc = RC_FAILURE;
+            goto next_dir;
+        }
+        if (is_put)
+            rc2 = local_wild_scan(pattern, tree_collect_cb, &tc, &nmatch, 0);
+        else
+            rc2 = remote_wild_scan(pattern, tree_collect_cb, &tc, &nmatch, 0);
+        free(pattern);
+        if (rc2 != RC_SUCCESS) {
+            rc = rc2;
+            nfailed++;
+            if (rc2 == RC_USR_ABORT)
+                goto next_dir;
+            /* Files found before the failure are still transferred */
+        }
+
+        for (cur = 0; cur < tc.tc_wl.wl_count; cur++) {
+            char *esrc = path_join(td->td_src, tc.tc_wl.wl_ent[cur].we_name);
+            char *edst = path_join(td->td_dst, tc.tc_wl.wl_ent[cur].we_name);
+
+            if (tc.tc_wl.wl_ent[cur].we_isdir) {
+                tree_dir_t *ntd = tree_dir_push(ins, esrc, edst);
+                if (ntd == NULL) {
+                    rc = RC_FAILURE;
+                    break;
+                }
+                ins = &ntd->td_next;
+                continue;
+            }
+            if ((esrc == NULL) || (edst == NULL)) {
+                rc2 = RC_FAILURE;
+            } else if (is_put) {
+                rc2 = put_file(esrc, edst, resume);
+            } else {
+                rc2 = get_file(esrc, edst, resume);
+            }
+            if (esrc != NULL)
+                free(esrc);
+            if (edst != NULL)
+                free(edst);
+            nfiles++;
+            if (rc2 != RC_SUCCESS) {
+                rc = rc2;
+                if (rc2 == RC_USR_ABORT)
+                    break;
+                nfailed++;
+            }
+        }
+next_dir:
+        wild_list_free(&tc.tc_wl);
+        free(td->td_src);
+        free(td->td_dst);
+        free(td);
+        if (rc == RC_USR_ABORT)
+            break;
+    }
+
+    /* Release anything which remains following an abort */
+    while (head != NULL) {
+        tree_dir_t *td = head;
+        head = td->td_next;
+        free(td->td_src);
+        free(td->td_dst);
+        free(td);
+    }
+    if (rc != RC_USR_ABORT) {
+        printf("%s %s: %u file%s in %u director%s", is_put ? "Put" : "Get",
+               src, nfiles, (nfiles == 1) ? "" : "s",
+               ndirs, (ndirs == 1) ? "y" : "ies");
+        if (nfailed != 0)
+            printf(", %u failure%s", nfailed, (nfailed == 1) ? "" : "s");
+        printf("\n");
+        if (nfailed != 0)
+            rc = RC_FAILURE;
+    }
+    return (rc);
+}
+
+static rc_t
+get_files(const char *src, const char *dst, uint resume, uint multi)
 {
     rc_t     rc;
     handle_t handle;
     uint     type;
     uint     recursive = 0;
+
+    if (is_remote_dir(src))
+        return (xfer_tree(src, dst, resume, 0, multi));
 
     if ((dst == NULL) || (strcmp(dst, ".") == 0)) {
         /* Need to trim dst file name from src name */
@@ -1988,10 +2299,7 @@ get_files(const char *src, const char *dst, uint resume)
         if (dst > src)
             dst--;
         if (*dst == '/') {
-            printf("Can not yet get remote directory: %s\n", src);
-            // XXX: This would be a nice feature to add.
-            //      Recursive is too much work, however.
-            //      (Wildcards are expanded by the caller: cmd_get/cmd_put)
+            printf("%s is not a remote directory\n", src);
             return (RC_FAILURE);
         }
         for (; dst > src; dst--)
@@ -2086,6 +2394,7 @@ cmd_get(int argc, char * const *argv)
     const char *dst = NULL;
     const char *names[MAX_ARGS];
     uint        resume = 0;
+    uint        recursive = 0;
 
     /* "reget" is an alias for "get -c" */
     if (strncmp(argv[0], "re", 2) == 0)
@@ -2095,12 +2404,17 @@ cmd_get(int argc, char * const *argv)
         const char *ptr = argv[arg];
         if (strcmp(ptr, "--continue") == 0) {
             resume = 1;
+        } else if (strcmp(ptr, "--recursive") == 0) {
+            recursive = 1;
         } else if (*ptr == '-') {
             while (*(++ptr) != '\0') {
                 switch (*ptr) {
                     case 'c':  // Continue (resume) a partial transfer
                     case 'z':  // Hidden alias for -c
                         resume = 1;
+                        break;
+                    case 'r':  // Recursive: wildcards also match dirs
+                        recursive = 1;
                         break;
                     default:
                         printf("Unknown argument -%s\n", ptr);
@@ -2156,10 +2470,11 @@ cmd_get(int argc, char * const *argv)
         }
 
         for (cur = 0; cur < wl.wl_count; cur++) {
-            if (wild && wl.wl_ent[cur].we_isdir)
-                continue;  // Directories matched by wildcard are skipped
+            if (wild && wl.wl_ent[cur].we_isdir && !recursive)
+                continue;  // Dirs matched by wildcard need -r
             did_get++;
-            rc2 = get_files(wl.wl_ent[cur].we_name, dst, resume);
+            rc2 = get_files(wl.wl_ent[cur].we_name, dst, resume,
+                            wild || (nsrc > 1));
             if (rc2 != RC_SUCCESS) {
                 rc = rc2;
                 if ((rc2 == RC_USR_ABORT) || !wild) {
@@ -3742,10 +4057,13 @@ put_file(const char *src, const char *dst, uint resume)
 }
 
 static rc_t
-put_files(const char *src, const char *dst, uint resume)
+put_files(const char *src, const char *dst, uint resume, uint multi)
 {
     rc_t     rc;
     char    *dstbuf = NULL;
+
+    if (is_dir(src))
+        return (xfer_tree(src, dst, resume, 1, multi));
 
     if (dst == NULL) {
         /* Need to trim dst file name from src name */
@@ -3754,20 +4072,12 @@ put_files(const char *src, const char *dst, uint resume)
         if (dst > src)
             dst--;
         if (*dst == '/') {
-            printf("Can not yet put directory: %s\n", src);
-            // XXX: This would be a nice feature to add.
-            //      Recursive is too much work, however.
-            //      (Wildcards are expanded by the caller: cmd_get/cmd_put)
+            printf("%s is not a directory\n", src);
             return (RC_FAILURE);
         }
         for (; dst > src; dst--)
             if ((dst[-1] == '/') || (dst[-1] == ':'))
                 break;
-    }
-//  printf("src='%s' dst='%s'\n", src, dst);
-    if (is_dir(src)) {
-        printf("Can not yet put directory\n");
-        return (RC_FAILURE);
     }
     if (is_remote_dir(dst)) {
         /* Put into remote directory using only the name part of src */
@@ -3808,6 +4118,7 @@ cmd_put(int argc, char * const *argv)
     const char *dst = NULL;
     const char *names[MAX_ARGS];
     uint        resume = 0;
+    uint        recursive = 0;
 
     /* "reput" is an alias for "put -c" */
     if (strncmp(argv[0], "re", 2) == 0)
@@ -3817,12 +4128,17 @@ cmd_put(int argc, char * const *argv)
         const char *ptr = argv[arg];
         if (strcmp(ptr, "--continue") == 0) {
             resume = 1;
+        } else if (strcmp(ptr, "--recursive") == 0) {
+            recursive = 1;
         } else if (*ptr == '-') {
             while (*(++ptr) != '\0') {
                 switch (*ptr) {
                     case 'c':  // Continue (resume) a partial transfer
                     case 'z':  // Hidden alias for -c
                         resume = 1;
+                        break;
+                    case 'r':  // Recursive: wildcards also match dirs
+                        recursive = 1;
                         break;
                     default:
                         printf("Unknown argument -%s\n", ptr);
@@ -3883,10 +4199,11 @@ cmd_put(int argc, char * const *argv)
         }
 
         for (cur = 0; cur < wl.wl_count; cur++) {
-            if (wild && wl.wl_ent[cur].we_isdir)
-                continue;  // Directories matched by wildcard are skipped
+            if (wild && wl.wl_ent[cur].we_isdir && !recursive)
+                continue;  // Dirs matched by wildcard need -r
             did_put++;
-            rc2 = put_files(wl.wl_ent[cur].we_name, dst, resume);
+            rc2 = put_files(wl.wl_ent[cur].we_name, dst, resume,
+                            wild || (nsrc > 1));
             if (rc2 != RC_SUCCESS) {
                 rc = rc2;
                 if ((rc2 == RC_USR_ABORT) || !wild) {

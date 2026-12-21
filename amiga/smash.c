@@ -30,6 +30,7 @@ const char *version = "\0$VER: smash "VERSION" ("BUILD_DATE") \xA9 Chris Hooper"
 #include "cpu_control.h"
 #include "smash.h"
 #include "smash_flash.h"
+#include "smash_fw.h"
 #include "smash_flash_cli.h"
 
 struct DosLibrary *DOSBase;
@@ -3016,97 +3017,9 @@ cmd_debugq(void)
     return (0);
 }
 
-#define FW_READ_CHUNK     2048         // Matches firmware FW_READ_MAX
 #define FW_READ_DOTS      32           // Width of firmware progress bar
-#define FW_READ_RETRIES   5            // Attempts per firmware read transfer
-#define FW_INFO_MAGIC     0x4b534657   // "KSFW" firmware info (fw/main.h)
-#define FW_INFO_MIN_SIZE  20           // Minimum firmware info struct size
-#define STM32_FLASH_BASE  0x08000000   // Kicksmash flash address of firmware
 
 int are_you_sure(const char *prompt);
-
-/*
- * fw_le32
- * -------
- * Returns the little-endian (STM32 order) 32-bit value at the specified
- * buffer location.
- */
-static uint32_t
-fw_le32(const uint8_t *buf)
-{
-    return (buf[0] | (buf[1] << 8) | (buf[2] << 16) |
-            ((uint32_t) buf[3] << 24));
-}
-
-/*
- * fw_in_updater
- * -------------
- * Returns non-zero if the Kicksmash ID indicates that the firmware updater
- * is running instead of the normal Kicksmash firmware.
- */
-static int
-fw_in_updater(const smash_id_t *id)
-{
-    return ((id->si_features & SID_FEATURE_FW_UPDATE) != 0);
-}
-
-/*
- * fw_read_chunk
- * -------------
- * Read up to FW_READ_CHUNK bytes of Kicksmash firmware at the specified
- * offset using KS_CMD_FW_READ. The reply header is placed at the start of
- * rbuf, which must be sizeof (ks_fw_rw_t) + FW_READ_CHUNK bytes, followed
- * by the data. Kicksmash may return less data than requested.
- *
- * Returns the number of bytes read, or 0 on failure.
- */
-static uint
-fw_read_chunk(uint offset, uint fw_size, uint8_t *rbuf, uint *retries)
-{
-    ks_fw_rw_t  req;
-    ks_fw_rw_t *rhdr = (ks_fw_rw_t *) rbuf;
-    uint        rbuf_size = sizeof (ks_fw_rw_t) + FW_READ_CHUNK;
-    uint        rlen = 0;
-    uint        len;
-    uint        rc = 0;
-    uint        tries;
-
-    memset(&req, 0, sizeof (req));
-    req.kfrw_offset = offset;
-    len = fw_size - offset;
-    if (len > FW_READ_CHUNK)
-        len = FW_READ_CHUNK;
-    req.kfrw_size = len;
-
-    /* Reads have no side effects, so retry any failure */
-    for (tries = 0; tries < FW_READ_RETRIES; tries++) {
-        rc = send_cmd_retry(KS_CMD_FW_READ, &req, sizeof (req),
-                            rbuf, rbuf_size, &rlen);
-        if (rc == 0)
-            break;
-        (*retries)++;
-        if (flag_debug)
-            printf("\nFW read at offset 0x%x retry: (%s)\n",
-                   offset, smash_err(rc));
-        if (is_user_abort())
-            break;
-    }
-    if (rc != 0) {
-        printf("\nFW read at offset 0x%x failed: (%s)\n",
-               offset, smash_err(rc));
-        return (0);
-    }
-    len = rhdr->kfrw_size;
-    if ((rlen < sizeof (*rhdr)) || (len == 0) ||
-        (len > rlen - sizeof (*rhdr)) || (len > fw_size - offset) ||
-        (rhdr->kfrw_offset != offset)) {
-        printf("\nFW read at offset 0x%x bad reply: "
-               "rlen=%u offset=0x%x size=%u\n",
-               offset, rlen, (uint) rhdr->kfrw_offset, len);
-        return (0);
-    }
-    return (len);
-}
 
 /*
  * fw_progress
@@ -3170,20 +3083,58 @@ fw_show_rate(uint64_t time_start, uint64_t time_end, uint bytes)
         printf("\n");
     }
 }
-
 /*
- * fw_identify
- * -----------
- * Issue KS_CMD_ID to Kicksmash.
+ * fw_progress_cb
+ * --------------
+ * Progress callback for the shared firmware routines (smash_fw.c). The
+ * argument is a pointer to the count of progress dots displayed so far.
+ * Returns non-zero to stop the operation if the user pressed ^C.
  */
 static uint
-fw_identify(smash_id_t *id)
+fw_progress_cb(uint done, uint total, void *arg)
 {
-    uint rlen;
-    uint rc;
+    if (is_user_abort())
+        return (1);
+    fw_progress(done, total, (uint *) arg);
+    return (0);
+}
 
-    memset(id, 0, sizeof (*id));
-    rc = send_cmd_retry(KS_CMD_ID, NULL, 0, id, sizeof (*id), &rlen);
+/*
+ * fw_show_failure
+ * ---------------
+ * Report the failure of a firmware transfer, using the details left in
+ * fw_diag. what is "read" or "write".
+ */
+static void
+fw_show_failure(const char *what, uint status)
+{
+    switch (status) {
+        case FW_STATUS_MSG:
+            printf("\nFW %s at offset 0x%x failed: (%s)\n",
+                   what, fw_diag.fwd_offset, smash_err(fw_diag.fwd_rc));
+            break;
+        case FW_STATUS_BAD_REPLY:
+            printf("\nFW %s at offset 0x%x bad reply: "
+                   "rlen=%u offset=0x%x size=%u\n",
+                   what, fw_diag.fwd_offset, fw_diag.fwd_rlen,
+                   fw_diag.fwd_roffset, fw_diag.fwd_rsize);
+            break;
+        case FW_STATUS_NO_MEM:
+            printf("\nFailed to allocate memory\n");
+            break;
+    }
+}
+
+/*
+ * fw_identify_show
+ * ----------------
+ * Issue KS_CMD_ID to Kicksmash, reporting any failure.
+ */
+static uint
+fw_identify_show(smash_id_t *id)
+{
+    uint rc = fw_identify(id);
+
     if (rc != 0)
         printf("Kicksmash ID failure: (%s)\n", smash_err(rc));
     return (rc);
@@ -3204,9 +3155,8 @@ cmd_fwread(int argc, char *argv[])
     uint8_t    *rbuf;
     uint        offset;
     uint        fw_size;
-    uint        rbuf_size = sizeof (ks_fw_rw_t) + FW_READ_CHUNK;
+    uint        rbuf_size = FW_READ_BUF_SIZE;
     uint        len;
-    uint        retries = 0;
     uint        dots = 0;
     uint64_t    time_start;
     uint64_t    time_end;
@@ -3229,7 +3179,7 @@ cmd_fwread(int argc, char *argv[])
             return (1);
     }
 
-    if (fw_identify(&id) != 0)
+    if (fw_identify_show(&id) != 0)
         return (1);
     fw_size = id.si_size;
     if (fw_size == 0) {
@@ -3244,6 +3194,7 @@ cmd_fwread(int argc, char *argv[])
         return (1);
     }
 
+    memset(&fw_diag, 0, sizeof (fw_diag));
     fw_progress_start("Reading");
     time_start = smash_time();
 
@@ -3252,8 +3203,10 @@ cmd_fwread(int argc, char *argv[])
             errs++;
             break;
         }
-        len = fw_read_chunk(offset, fw_size, rbuf, &retries);
+        len = fw_read_chunk(offset, fw_size, rbuf);
         if (len == 0) {
+            fw_show_failure("read", (fw_diag.fwd_rc != 0) ?
+                            FW_STATUS_MSG : FW_STATUS_BAD_REPLY);
             errs++;
             break;
         }
@@ -3286,85 +3239,9 @@ cmd_fwread(int argc, char *argv[])
         printf("Read %u bytes of firmware to %s", fw_size, filename);
         fw_show_rate(time_start, time_end, fw_size);
     }
-    if (retries != 0)
-        printf("%u read retries were required\n", retries);
+    if (fw_diag.fwd_retries != 0)
+        printf("%u read retries were required\n", fw_diag.fwd_retries);
     return (errs ? 1 : 0);
-}
-
-/*
- * fw_file_identify
- * ----------------
- * Locate the firmware info structure (FW_INFO_MAGIC) in a firmware image
- * read from disk, then fill in the version, build date/time, and size
- * fields of the supplied smash_id_t from it, as KS_CMD_ID would report
- * for that firmware.
- *
- * Returns 0 on success, 1 if the image does not appear to be valid.
- */
-static int
-fw_file_identify(const uint8_t *buf, uint buf_size, smash_id_t *id)
-{
-    uint        off;
-    uint        vptr_off;
-    uint        str_off = 0;
-    uint        ver[2];
-    uint        date[3];
-    uint        time[3];
-    uint32_t    fi_struct_size;
-    uint32_t    fi_fw_size = 0;
-    const char *str;
-    const char *built;
-
-    for (off = 0; off + FW_INFO_MIN_SIZE <= buf_size; off += 4) {
-        if (fw_le32(buf + off) != FW_INFO_MAGIC)
-            continue;
-        fi_struct_size = fw_le32(buf + off + 4);
-        fi_fw_size     = fw_le32(buf + off + 16);
-        if ((fw_le32(buf + off + 8) == STM32_FLASH_BASE + off) &&
-            (fi_struct_size >= FW_INFO_MIN_SIZE) &&
-            (fi_fw_size <= buf_size) &&
-            (off + fi_struct_size <= fi_fw_size)) {
-            break;
-        }
-    }
-    if (off + FW_INFO_MIN_SIZE > buf_size) {
-        printf("Firmware info not found in file\n");
-        return (1);
-    }
-
-    /* fi_version_str is the flash address of a pointer to version_str */
-    vptr_off = fw_le32(buf + off + 12) - STM32_FLASH_BASE;
-    if ((vptr_off > buf_size - 4) ||
-        ((str_off = fw_le32(buf + vptr_off) - STM32_FLASH_BASE) >=
-         buf_size) ||
-        (memchr(buf + str_off, '\0', buf_size - str_off) == NULL)) {
-        printf("Firmware version string not found in file\n");
-        return (1);
-    }
-
-    /* Format: "Version 2.1+ built YYYY-MM-DD HH:MM:SS" */
-    str = (const char *) buf + str_off;
-    built = strstr(str, " built ");
-    if ((sscanf(str, "Version %u.%u", &ver[0], &ver[1]) != 2) ||
-        (built == NULL) ||
-        (sscanf(built, " built %u-%u-%u %u:%u:%u", &date[0], &date[1],
-                &date[2], &time[0], &time[1], &time[2]) != 6)) {
-        printf("Could not parse firmware version \"%s\"\n", str);
-        return (1);
-    }
-
-    memset(id, 0, sizeof (*id));
-    id->si_ks_version[0] = ver[0];
-    id->si_ks_version[1] = ver[1];
-    id->si_ks_date[0]    = date[0] / 100;
-    id->si_ks_date[1]    = date[0] % 100;
-    id->si_ks_date[2]    = date[1];
-    id->si_ks_date[3]    = date[2];
-    id->si_ks_time[0]    = time[0];
-    id->si_ks_time[1]    = time[1];
-    id->si_ks_time[2]    = time[2];
-    id->si_size          = fi_fw_size;
-    return (0);
 }
 
 /*
@@ -3382,22 +3259,6 @@ fw_id_show(const char *what, const smash_id_t *id)
            id->si_ks_date[2], id->si_ks_date[3],
            id->si_ks_time[0], id->si_ks_time[1], id->si_ks_time[2],
            (uint) id->si_size);
-}
-
-/*
- * fw_id_match
- * -----------
- * Returns TRUE if the firmware identity fields of two smash_id_t match.
- */
-static int
-fw_id_match(const smash_id_t *id1, const smash_id_t *id2)
-{
-    return ((memcmp(id1->si_ks_version, id2->si_ks_version,
-                    sizeof (id1->si_ks_version)) == 0) &&
-            (memcmp(id1->si_ks_date, id2->si_ks_date,
-                    sizeof (id1->si_ks_date)) == 0) &&
-            (memcmp(id1->si_ks_time, id2->si_ks_time, 3) == 0) &&
-            (id1->si_size == id2->si_size));
 }
 
 /*
@@ -3444,9 +3305,21 @@ fw_file_load(const char *filename, uint8_t **fbufp, uint *fbuf_sizep,
     }
     fclose(fp);
 
-    if (fw_file_identify(fbuf, fbuf_size, file_id) != 0) {
-        FreeMem(fbuf, fbuf_size);
-        return (1);
+    switch (fw_file_identify(fbuf, fbuf_size, file_id)) {
+        case FW_STATUS_OK:
+            break;
+        case FW_STATUS_NO_INFO:
+            printf("Firmware info not found in file\n");
+            goto fail;
+        case FW_STATUS_NO_VERSION:
+            printf("Firmware version string not found in file\n");
+            goto fail;
+        default:
+            printf("Could not parse firmware version \"%s\"\n",
+                   fw_diag.fwd_version);
+fail:
+            FreeMem(fbuf, fbuf_size);
+            return (1);
     }
     if (file_id->si_size != fbuf_size) {
         printf("Note: %s is %u bytes; firmware image is %u bytes\n",
@@ -3458,73 +3331,42 @@ fw_file_load(const char *filename, uint8_t **fbufp, uint *fbuf_sizep,
 }
 
 /*
- * fw_verify_image
- * ---------------
+ * fw_verify_show
+ * --------------
  * Read the Kicksmash firmware with KS_CMD_FW_READ and compare it with
- * the firmware image in memory.
+ * the firmware image in memory, showing progress and the result.
  *
  * Returns 0 if the firmware matches, 1 otherwise.
  */
 static int
-fw_verify_image(const uint8_t *fbuf, uint fw_size, const char *filename)
+fw_verify_show(const uint8_t *fbuf, uint fw_size, const char *filename)
 {
-    uint8_t *rbuf;
-    uint     rbuf_size = sizeof (ks_fw_rw_t) + FW_READ_CHUNK;
-    uint     offset;
-    uint     pos;
-    uint     len;
-    uint     retries = 0;
-    uint     miscompares = 0;
-    uint     first_bad = 0;
     uint     dots = 0;
+    uint     status;
     uint64_t time_start;
     uint64_t time_end;
-    int      errs = 0;
-
-    rbuf = AllocMem(rbuf_size, MEMF_PUBLIC);
-    if (rbuf == NULL) {
-        printf("Failed to allocate %u bytes\n", rbuf_size);
-        return (1);
-    }
 
     fw_progress_start("Verifying");
     time_start = smash_time();
-
-    for (offset = 0; offset < fw_size; offset += len) {
-        if (is_user_abort()) {
-            errs++;
-            break;
-        }
-        len = fw_read_chunk(offset, fw_size, rbuf, &retries);
-        if (len == 0) {
-            errs++;
-            break;
-        }
-        for (pos = 0; pos < len; pos++) {
-            if (rbuf[sizeof (ks_fw_rw_t) + pos] != fbuf[offset + pos]) {
-                if (miscompares++ == 0)
-                    first_bad = offset + pos;
-            }
-        }
-        fw_progress(offset + len, fw_size, &dots);
-    }
+    status = fw_verify_image(fbuf, fw_size, fw_progress_cb, &dots);
     time_end = smash_time();
-    fw_progress_end(errs);
-    FreeMem(rbuf, rbuf_size);
+    fw_show_failure("read", status);
+    fw_progress_end((status != FW_STATUS_OK) &&
+                    (status != FW_STATUS_MISMATCH));
 
-    if (retries != 0)
-        printf("%u read retries were required\n", retries);
-    if (errs != 0) {
-        printf("Firmware verify incomplete\n");
-    } else if (miscompares != 0) {
+    if (fw_diag.fwd_retries != 0)
+        printf("%u read retries were required\n", fw_diag.fwd_retries);
+    if (status == FW_STATUS_MISMATCH) {
         printf("Kicksmash firmware does not match %s: %u bytes differ, "
-               "first at offset 0x%x\n", filename, miscompares, first_bad);
-        errs++;
+               "first at offset 0x%x\n", filename, fw_diag.fwd_miscompares,
+               fw_diag.fwd_first_bad);
+    } else if (status != FW_STATUS_OK) {
+        printf("Firmware verify incomplete\n");
     } else {
         printf("Verified %u bytes of firmware with %s", fw_size, filename);
         fw_show_rate(time_start, time_end, fw_size);
     }
-    return (errs ? 1 : 0);
+    return ((status != FW_STATUS_OK) ? 1 : 0);
 }
 
 /*
@@ -3557,7 +3399,7 @@ cmd_fwverify(int argc, char *argv[])
         return (1);
     fw_size = file_id.si_size;
 
-    if (fw_identify(&id) != 0) {
+    if (fw_identify_show(&id) != 0) {
         errs++;
         goto fwverify_end;
     }
@@ -3574,165 +3416,11 @@ cmd_fwverify(int argc, char *argv[])
         errs++;
         goto fwverify_end;
     }
-    errs += fw_verify_image(fbuf, fw_size, filename);
+    errs += fw_verify_show(fbuf, fw_size, filename);
 
 fwverify_end:
     FreeMem(fbuf, fbuf_size);
     return (errs ? 1 : 0);
-}
-
-#define FW_WRITE_CHUNK      2048  // Bytes per KS_CMD_FW_WRITE (FW_WRITE_MAX)
-#define FW_WRITE_RETRIES    5     // Attempts per firmware write transfer
-#define FW_WRITE_REPLY_MS   500   // Max time for page erase + program reply
-#define FW_REBOOT_SETTLE_MS 50    // Wait before polling a rebooting Kicksmash
-#define FW_REBOOT_POLL_MS   10    // Interval between reboot completion checks
-#define FW_REBOOT_WAIT_MS   5000  // Max time for Kicksmash to reboot
-#define FW_ROM_WAIT_MS      30000 // Max time for ROM to become normal again
-#define FW_ROM_STABLE       3     // Consecutive ROM matches required
-#define FW_ROM_CHECK_LONGS  64    // ROM longwords compared (256 bytes)
-#define FW_CIA_MS(ms)       ((ms) * 716U)  // Milliseconds to CIA ticks
-
-static uint32_t fw_rom_snap[FW_ROM_CHECK_LONGS];
-
-/*
- * fw_irq_mask_all
- * ---------------
- * Raise the CPU interrupt priority mask to level 7, returning the
- * previous status register. Must be called in Supervisor state.
- */
-static inline uint16_t
-fw_irq_mask_all(void)
-{
-    uint16_t sr;
-    __asm__ __volatile__("move.w %%sr, %0\n\t"
-                         "ori.w  #0x0700, %%sr"
-                         : "=d" (sr) : : "cc", "memory");
-    return (sr);
-}
-
-/*
- * fw_irq_restore
- * --------------
- * Restore the CPU status register saved by fw_irq_mask_all().
- */
-static inline void
-fw_irq_restore(uint16_t sr)
-{
-    __asm__ __volatile__("move.w %0, %%sr" : : "d" (sr) : "cc", "memory");
-}
-
-/*
- * fw_rom_snapshot
- * ---------------
- * Record the start of the Kickstart ROM, for comparison by fw_rom_matches().
- */
-static void
-fw_rom_snapshot(void)
-{
-    uint pos;
-
-    for (pos = 0; pos < FW_ROM_CHECK_LONGS; pos++)
-        fw_rom_snap[pos] = *VADDR32(ROM_BASE + pos * 4);
-}
-
-/*
- * fw_rom_matches
- * --------------
- * Returns non-zero if the start of the Kickstart ROM matches the
- * snapshot taken by fw_rom_snapshot().
- */
-static int
-fw_rom_matches(void)
-{
-    uint pos;
-
-    for (pos = 0; pos < FW_ROM_CHECK_LONGS; pos++)
-        if (*VADDR32(ROM_BASE + pos * 4) != fw_rom_snap[pos])
-            return (0);
-    return (1);
-}
-
-/*
- * fw_reboot
- * ---------
- * Send KS_CMD_FW_UNLOCK (enter the firmware updater) or KS_CMD_FW_LOCK
- * (leave the updater and start the new firmware). Either command causes
- * the Kicksmash CPU to reset. While Kicksmash reboots, which takes some
- * hundreds of milliseconds, its address lines which select the ROM bank
- * are not driven, so the Kickstart ROM contents can't be trusted. No
- * Kickstart ROM code may execute until Kicksmash has finished, so this
- * function runs from start to finish in Supervisor state with all
- * interrupts masked, and with the data cache and MMU disabled. It only
- * spins on the CIA timer and talks to Kicksmash.
- *
- * Completion requires that the start of the ROM matches its contents
- * from before the command, and that KS_CMD_ID reports the expected mode
- * (updater or normal firmware). If Kicksmash doesn't finish rebooting
- * in time, this function still waits for the ROM to be normal again
- * before returning, as returning earlier would crash the Amiga.
- *
- * Returns 0 on success, otherwise an error code.
- */
-static uint
-fw_reboot(uint16_t cmd, int want_updater, smash_id_t *id)
-{
-    uint     rc;
-    uint     rc2 = MSG_STATUS_NO_REPLY;
-    uint     waited;
-    uint     stable = 0;
-    uint     rlen;
-    uint16_t sr;
-
-    SUPERVISOR_STATE_ENTER();
-    INTERRUPTS_DISABLE();
-    CACHE_DISABLE_DATA();
-    MMU_DISABLE();
-    sr = fw_irq_mask_all();
-
-    /* Nothing below may call Kickstart ROM code */
-    fw_rom_snapshot();
-    rc = send_cmd_core(cmd, NULL, 0, NULL, 0, NULL);
-    if (rc == 0) {
-        cia_spin(FW_CIA_MS(FW_REBOOT_SETTLE_MS));
-        rc = MSG_STATUS_NO_REPLY;
-        for (waited = FW_REBOOT_SETTLE_MS; waited < FW_REBOOT_WAIT_MS;
-             waited += FW_REBOOT_POLL_MS) {
-            if (!fw_rom_matches()) {
-                stable = 0;
-            } else if (++stable >= FW_ROM_STABLE) {
-                memset(id, 0, sizeof (*id));
-                rc2 = send_cmd_core(KS_CMD_ID, NULL, 0, id, sizeof (*id),
-                                    &rlen);
-                if ((rc2 == 0) &&
-                    (!fw_in_updater(id) == !want_updater) &&
-                    fw_rom_matches()) {
-                    rc = 0;
-                    break;
-                }
-                if (rc2 == 0)
-                    rc2 = MSG_STATUS_BAD_DATA;  // Not yet in expected mode
-            }
-            cia_spin(FW_CIA_MS(FW_REBOOT_POLL_MS));
-        }
-        if (rc != 0)
-            rc = rc2;
-
-        /* Never return to Kickstart code until the ROM is normal */
-        for (waited = 0, stable = 0;
-             (stable < FW_ROM_STABLE) && (waited < FW_ROM_WAIT_MS);
-             waited += FW_REBOOT_POLL_MS) {
-            stable = fw_rom_matches() ? stable + 1 : 0;
-            cia_spin(FW_CIA_MS(FW_REBOOT_POLL_MS));
-        }
-    }
-
-    fw_irq_restore(sr);
-    CACHE_FLUSH();
-    MMU_RESTORE();
-    CACHE_RESTORE_STATE();
-    INTERRUPTS_ENABLE();
-    SUPERVISOR_STATE_EXIT();
-    return (rc);
 }
 
 /*
@@ -3749,19 +3437,11 @@ cmd_fwwrite(int argc, char *argv[])
     const char *filename;
     smash_id_t  id;
     smash_id_t  file_id;
-    ks_fw_rw_t  rhdr;
-    ks_fw_rw_t *req;
     uint8_t    *fbuf = NULL;
-    uint8_t    *wbuf = NULL;
-    uint        wbuf_size = sizeof (ks_fw_rw_t) + FW_WRITE_CHUNK;
     uint        fbuf_size = 0;
     uint        fw_size;
-    uint        offset;
-    uint        rlen;
-    uint        len;
     uint        rc = 0;
-    uint        tries;
-    uint        retries = 0;
+    uint        status;
     uint        dots = 0;
     uint64_t    time_start;
     uint64_t    time_end;
@@ -3778,7 +3458,7 @@ cmd_fwwrite(int argc, char *argv[])
     fw_size = file_id.si_size;
 
     /* Identify the running firmware */
-    if (fw_identify(&id) != 0) {
+    if (fw_identify_show(&id) != 0) {
         errs++;
         goto fwwrite_end;
     }
@@ -3792,13 +3472,6 @@ cmd_fwwrite(int argc, char *argv[])
     }
 
     if (!flag_yes && !are_you_sure("Write Kicksmash firmware")) {
-        errs++;
-        goto fwwrite_end;
-    }
-
-    wbuf = AllocMem(wbuf_size, MEMF_PUBLIC);
-    if (wbuf == NULL) {
-        printf("Failed to allocate %u bytes\n", wbuf_size);
         errs++;
         goto fwwrite_end;
     }
@@ -3819,58 +3492,15 @@ cmd_fwwrite(int argc, char *argv[])
     fw_progress_start("Writing");
     time_start = smash_time();
 
-    req = (ks_fw_rw_t *) wbuf;
-    for (offset = 0; offset < fw_size; offset += len) {
-        if (is_user_abort()) {
-            errs++;
-            break;
-        }
-        len = fw_size - offset;
-        if (len > FW_WRITE_CHUNK)
-            len = FW_WRITE_CHUNK;
-        memset(req, 0, sizeof (*req));
-        req->kfrw_offset = offset;
-        req->kfrw_size = len;
-        memcpy(wbuf + sizeof (*req), fbuf + offset, len);
-
-        /*
-         * The updater erases each flash page which begins within the
-         * write area, then programs the data, before it replies.
-         * Writes may safely be repeated.
-         */
-        for (tries = 0; tries < FW_WRITE_RETRIES; tries++) {
-            smash_reply_wait = FW_CIA_MS(FW_WRITE_REPLY_MS);
-            rc = send_cmd_retry(KS_CMD_FW_WRITE, wbuf, sizeof (*req) + len,
-                                &rhdr, sizeof (rhdr), &rlen);
-            smash_reply_wait = 0;
-            if (rc == 0)
-                break;
-            retries++;
-            if (flag_debug)
-                printf("\nFW write at offset 0x%x retry: (%s)\n",
-                       offset, smash_err(rc));
-        }
-        if (rc != 0) {
-            printf("\nFW write at offset 0x%x failed: (%s)\n",
-                   offset, smash_err(rc));
-            errs++;
-            break;
-        }
-        if ((rlen < sizeof (rhdr)) || (rhdr.kfrw_offset != offset) ||
-            (rhdr.kfrw_size != len)) {
-            printf("\nFW write at offset 0x%x bad reply: "
-                   "rlen=%u offset=0x%x size=%u\n",
-                   offset, rlen, (uint) rhdr.kfrw_offset,
-                   (uint) rhdr.kfrw_size);
-            errs++;
-            break;
-        }
-        fw_progress(offset + len, fw_size, &dots);
+    status = fw_write_image(fbuf, fw_size, fw_progress_cb, &dots);
+    if (status != FW_STATUS_OK) {
+        fw_show_failure("write", status);
+        errs++;
     }
     time_end = smash_time();
     fw_progress_end(errs);
-    if (retries != 0)
-        printf("%u write retries were required\n", retries);
+    if (fw_diag.fwd_retries != 0)
+        printf("%u write retries were required\n", fw_diag.fwd_retries);
     if (errs != 0) {
         printf("Firmware write incomplete; Kicksmash updater is still "
                "running\n");
@@ -3893,15 +3523,13 @@ cmd_fwwrite(int argc, char *argv[])
         errs++;
         goto fwwrite_end;
     }
-    if (fw_verify_image(fbuf, fw_size, filename) != 0) {
+    if (fw_verify_show(fbuf, fw_size, filename) != 0) {
         errs++;
         goto fwwrite_end;
     }
     printf("Kicksmash firmware update verified\n");
 
 fwwrite_end:
-    if (wbuf != NULL)
-        FreeMem(wbuf, wbuf_size);
     FreeMem(fbuf, fbuf_size);
     return (errs ? 1 : 0);
 }

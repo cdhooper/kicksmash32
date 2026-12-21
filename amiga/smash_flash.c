@@ -856,12 +856,6 @@ flash_id(uint32_t *dev1, uint32_t *dev2, uint *mode)
     flash_diag.fd_id_bad  = 0;
     flash_diag.fd_id_mode = 0;
 
-    /*
-     * XXX: This code needs to be revised for 16-bit machines so that
-     *      it probes with both smash_cmd_shift = 2 and also = 1.
-     *      An alternative is to just ask KS what mode it's running in
-     *      with the KS_CMD_ID call.
-     */
     rc = flash_id_data(data, ARRAY_SIZE(flash_diag.fd_id_data));
 
     if (flash_diag.fd_id_rc_cmd == 0) {

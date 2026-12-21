@@ -105,7 +105,7 @@ All commands provided by smashftp:
     ? [<cmd>]                             - display help
     cd [<dir>]                            - change current directory
     chmod [ugoa][+-=][hsparwed] <file>    - set remote file protection
-    get <file>                            - get file from remote
+    get [-cr] <file>                      - get file or directory from remote
     debug                                 - enable debug output
     delay<time> [s|ms|us]                 - delay for time
     echo <text>                           - display text
@@ -126,7 +126,7 @@ All commands provided by smashftp:
     ls [-acdFlu] <file...>                - show directory or files
     mkdir [-p] <dir>                      - create directory
     mv <old> <new>                        - rename file or directory
-    put <file>                            - send file to remote
+    put [-cr] <file>                      - send file or directory to remote
     pwd                                   - show current directory
     quit                                  - exit program
     rm <file>                             - remove file
@@ -155,6 +155,15 @@ get
         get [path/]<name> <localname>   - get file from remote & rename locally
         get [path/]<name> <localdir>    - get file from remote to local dir
         get <name1> <name2> <name3...>  - get multiple files from remote
+        get <dir>                       - get remote directory and its contents
+        get <dir> <localdir>            - get remote directory as local dir
+        get -c <name...>                - continue (resume) a partial get
+        -c, --continue  resume getting a partial local file (append to it)
+        -r, --recursive directories matching a wildcard are also transferred
+    A directory which is named is always transferred with everything below
+    it. Directories which match a wildcard are skipped unless -r is given.
+    With -c, files which are already complete are skipped and partial files
+    are continued, so an interrupted directory get may be repeated.
     Example
         smashftp> get smashftp
         Get smashftp as smashftp (76180 bytes)  52 KB/sec
@@ -173,6 +182,11 @@ put
         put [path/]<name> <remotename>  - send file to remote & rename
         put [path/]<name> <remotedir>   - send file from local to remote dir
         put <name1> <name2> <name3...>  - send multiple files to remote dir
+        put <dir>                       - send local directory and its contents
+        put <dir> <remotedir>           - send local directory as remote dir
+        put -c <name...>                - continue (resume) a partial put
+        -c, --continue  resume sending a partial remote file (append to it)
+        -r, --recursive directories matching a wildcard are also transferred
     Example
         smashftp> mkdir test
         smashftp> cd test

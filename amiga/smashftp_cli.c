@@ -52,7 +52,7 @@ static const cmd_t cmd_list[] = {
     { cmd_cd,      "cd",      0, NULL, " [<dir>]", "change current directory" },
     { cmd_chmod,   "chmod",   0, NULL, " [ugoa][+-=][hsparwed] <file>",
                                        "set remote file protection" },
-    { cmd_get,     "get",     0, NULL, " [-c] <file>", "get file from remote" },
+    { cmd_get,     "get",     0, NULL, " [-cr] <file>", "get file or directory from remote" },
     { cmd_debug,   "debug",   0, NULL, "", "enable debug output" },
     { cmd_delay,   "delay",   0, NULL, "<time> [s|ms|us]", "delay for time" },
     { cmd_rm,      "delete",  3, NULL, NULL, NULL },
@@ -112,7 +112,7 @@ static const cmd_t cmd_list[] = {
     { cmd_echo,    "print",   0, NULL, NULL, NULL },
     { cmd_chmod,   "protect", 4, NULL, NULL, NULL },
     { cmd_chmod,   "lprotect", 4, NULL, NULL, NULL },
-    { cmd_put,     "put",     2, NULL, " [-c] <file>", "send file to remote" },
+    { cmd_put,     "put",     2, NULL, " [-cr] <file>", "send file or directory to remote" },
     { cmd_pwd,     "pwd",     2, NULL, "", "show current directory" },
 #ifndef EMBEDDED_CMD
     { cmd_echo,    "quit",    1, NULL, "", "exit program" },

@@ -79,3 +79,14 @@ being disabled.
 There are other things you can do with SmashTool, such as merging banks.
 Refer to the Kicksmash [`sw_kicksmash.txt`](sw_kicksmash.txt) documentation
 for information on bank merging.
+
+-------------------------------------------------------
+
+SmashTool can also update the Kicksmash firmware. The Firmware menu has
+three options:
+* **Write** - update the Kicksmash firmware from a firmware file (fw.bin). The running and file firmware versions are shown before you confirm. The Amiga continues to run during the update, and the new firmware is verified against the file when the update completes. Do not reset or power off the Amiga during the update.
+* **Read** - save the Kicksmash firmware to a file.
+* **Verify** - verify that the Kicksmash firmware matches a firmware file.
+
+These are the equivalent of the `smash fwwrite`, `smash fwread`, and
+`smash fwverify` commands.
