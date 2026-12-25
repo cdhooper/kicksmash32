@@ -412,6 +412,21 @@ pin_test_ks_data_addr_shorts(uint standalone)
                  */
                 continue;
             }
+            if (!standalone && (state == 1) &&
+                (((curport == SOCKET_D15_PORT) &&
+                  (curpin == SOCKET_D15_PIN)) ||
+                 ((curport == SOCKET_D31_PORT) &&
+                  (curpin == SOCKET_D31_PIN)))) {
+                /*
+                 * D31 (Kicksmash32) or D15 (Kicksmash1200) may be
+                 * unexpectedly high because Kicksmash firmware may leave
+                 * its pull-up enabled on this pin. This happens when
+                 * Kicksmash boots with the address lines pulled high: its
+                 * check_board_standalone() then runs the D31 connection
+                 * test, which ends with the pull-up still active.
+                 */
+                continue;
+            }
             if (state != !pass) {
                 if (errs++ == 0) {
                     gpio_show(-1, 0xffff);
@@ -631,13 +646,22 @@ pin_tests(uint verbose, uint force)
                      GPIO_SETMODE_OUTPUT_PPULL_2);
         gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 0);
         gpio_setv(SOCKET_CE_PORT, SOCKET_CE_PIN, 0);
-        usb_poll();
-        timer_delay_msec(10);
-        if (__builtin_popcount(data_input()) > 4) {
-            /* More than 4 data pins are high */
-            board_is_standalone = 0;
-            printf("Kicksmash detected (data pins high)\n");
-        }
+        /*
+         * Kicksmash does not pass flash OE until its MCU has started,
+         * which can take 70+ ms after power on (measured on Kicksmash4KCR).
+         * Poll long enough for a slow board to start driving the data pins.
+         */
+        uint64_t timeout = timer_tick_plus_msec(300);
+        do {
+            usb_poll();
+            timer_delay_msec(10);
+            if (__builtin_popcount(data_input()) > 4) {
+                /* More than 4 data pins are high */
+                board_is_standalone = 0;
+                printf("Kicksmash detected (data pins high)\n");
+                break;
+            }
+        } while (!timer_tick_has_elapsed(timeout));
         gpio_setv(SOCKET_OE_PORT, SOCKET_OE_PIN, 1);
         gpio_setv(SOCKET_CE_PORT, SOCKET_CE_PIN, 1);
         gpio_setmode(SOCKET_OE_PORT, SOCKET_OE_PIN,

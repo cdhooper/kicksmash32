@@ -423,6 +423,10 @@ check_board_standalone(void)
                 break;
         }
         d31_conn = conn ? 1 : 0;
+
+        /* Leave D31 floating (as set by gpio_init) so it is not pulled */
+        gpio_setv(SOCKET_D31_PORT, SOCKET_D31_PIN, 1);
+        gpio_setmode(SOCKET_D31_PORT, SOCKET_D31_PIN, GPIO_SETMODE_INPUT);
     } else {
         d31_conn = 0;
     }
