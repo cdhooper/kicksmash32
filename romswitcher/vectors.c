@@ -58,19 +58,31 @@
 #define STR(x)  #x
 
 /*
- * The vector offset is taken from the CPU exception frame, except on the
- * 68000, where the vector stub has already stored it in the save area.
+ * Interrupt and exception handlers are ordinary C functions. Each is
+ * entered from a small assembly stub (see VECTOR_WRAP), which is what the
+ * CPU vector points to. The handlers must not use the gcc "interrupt"
+ * function attribute: gcc 16 generates a jump through an unloaded register
+ * when one such function ends by calling another.
+ *
+ * HANDLER keeps a static handler which is only referenced by its stub.
  */
-#define SAVE_FULL_FRAME() __asm__ __volatile__( \
-                            "movem.l d0-d7/a0-a7,%c0\n\t" \
-                            "move.w 0(sp),%c0+0x40\n\t"  /* SR */ \
-                            "move.l 2(sp),%c0+0x42\n\t"  /* PC */ \
-                            "tst.b  %c1\n\t"             /* 68000? */ \
-                            "bne.s  1f\n\t" \
-                            "move.w 6(sp),%c0+0x46\n"    /* Vect */ \
-                            "1:" \
-                            :: "i" (FULL_STACK_REGS), "i" (NO_VBR_FLAG) \
-                            : "memory", "cc")
+#define HANDLER __attribute__ ((used))
+
+/*
+ * SAVE_FULL_FRAME is the assembly which saves all registers and the
+ * exception frame's SR, PC and vector offset to the save area. It must
+ * run before anything is pushed on the stack. The vector offset is taken
+ * from the CPU exception frame, except on the 68000, where the vector stub
+ * has already stored it in the save area.
+ */
+#define SAVE_FULL_FRAME \
+    "   movem.l d0-d7/a0-a7, (" XSTR(FULL_STACK_REGS) ").w          \n" \
+    "   move.w  (sp), (" XSTR(FULL_STACK_REGS) " + 0x40).w  \n" /* SR */ \
+    "   move.l  2(sp), (" XSTR(FULL_STACK_REGS) " + 0x42).w \n" /* PC */ \
+    "   tst.b   (" XSTR(NO_VBR_FLAG) ").w                   \n" /* 68000? */ \
+    "   bne.s   1f                                          \n" \
+    "   move.w  6(sp), (" XSTR(FULL_STACK_REGS) " + 0x46).w \n" /* Vect */ \
+    "1:                                                     \n"
 
 /*
  * This structure has a size of 0x48 bytes, and there are two in memory:
@@ -322,7 +334,7 @@ static void Default(void);
 void reset_hi(void);
 __attribute__((noinline)) void irq_debugger(full_stack_regs_t *regs);
 
-__attribute__ ((interrupt)) static void
+static void
 Except_report(void)
 {
     SAVE_A4();
@@ -345,7 +357,7 @@ Except_report(void)
 /*
  * Except() is the processor Exception handler vector.
  */
-__attribute__ ((interrupt)) static void
+HANDLER static void
 Except(void)
 {
     full_stack_regs_t *regs = (void *)(uintptr_t) FULL_STACK_REGS;
@@ -359,7 +371,7 @@ Except(void)
     Except_report();
 }
 
-__attribute__ ((interrupt)) static void
+HANDLER static void
 Default(void)
 {
     INT_COUNTER(6)++;  // 0x1018
@@ -375,7 +387,7 @@ Default(void)
     }
 }
 
-__attribute__ ((interrupt)) void
+HANDLER void
 Audio(void)
 {
     /* Clear audio interrupts */
@@ -389,14 +401,14 @@ Audio(void)
     RESTORE_A4();
 }
 
-__attribute__ ((interrupt)) void
+HANDLER void
 DiskBlk(void)
 {
     INT_COUNTER(1)++;  // 0x1004
     Default();
 }
 
-__attribute__ ((interrupt)) void
+HANDLER void
 Ports(void)
 {
     uint8_t st;
@@ -423,7 +435,7 @@ Ports(void)
     }
 }
 
-__attribute__ ((interrupt)) static void
+HANDLER static void
 VBlank(void)
 {
     SAVE_A4();
@@ -582,7 +594,7 @@ VBlank(void)
  */
 
 /* Serial() is Amiga interrupt L5 (Serial RBF, DSKSYNC) */
-__attribute__ ((interrupt)) void
+HANDLER void
 Serial(void)
 {
     SAVE_A4();
@@ -595,19 +607,31 @@ Serial(void)
 /*
  * NMI() is Amiga interrupt L7 (Non-Maskable Interrupt)
  */
-__attribute__ ((interrupt)) void
+HANDLER void
 NMI(void)
 {
     INT_COUNTER(7)++;  // 0x101c
     Default();
 }
 
-#define VECTOR_WRAP(func)   __attribute__ ((interrupt)) \
-                            void _##func(void)          \
-                            {                           \
-                                SAVE_FULL_FRAME();      \
-                                func();                 \
-                            }
+/*
+ * VECTOR_WRAP(func) generates the stub _func, which the CPU enters for an
+ * interrupt or exception. It saves the full register frame, calls the C
+ * handler func() with the registers that a C function may modify
+ * preserved, and returns from the exception.
+ */
+#define VECTOR_WRAP(func)                                               \
+    void _##func(void);                                                 \
+    __asm__(                                                            \
+    "   .text                                                   \n"     \
+    "   .even                                                   \n"     \
+    "   .globl  __" #func "                                     \n"     \
+    "__" #func ":                                               \n"     \
+    SAVE_FULL_FRAME                                                     \
+    "   movem.l d0-d1/a0-a1, -(sp)                              \n"     \
+    "   jbsr    _" #func "                                      \n"     \
+    "   movem.l (sp)+, d0-d1/a0-a1                              \n"     \
+    "   rte                                                     \n")
 #define VECTOR(func) _##func
 
 VECTOR_WRAP(Audio);

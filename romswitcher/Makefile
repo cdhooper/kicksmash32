@@ -47,7 +47,7 @@ CFLAGS  += -I. -I$(FW) -I$(AM)
 #LDFLAGS := -nostartfiles -nodefaultlibs -nostdlib
 #LDFLAGS += -lgcc -lc -lamiga -Xlinker --verbose -Trom.ld -mcrt=clib2 -fbaserel
 LDFLAGS := --nostdlib \
-	   --amiga-databss-together \
+	   -m amiga_bss \
 	   -L$(AMIGA_GCC)/lib \
 	   -L$(AMIGA_GCC)/lib/gcc \
 	   -L$(AMIGA_GCC)/lib/gcc/m68k-amigaos/$(GCC_VER) \

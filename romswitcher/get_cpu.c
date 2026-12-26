@@ -44,12 +44,26 @@
  * On 68020 and later CPUs, the CPU is then identified by which CACR bits
  * can be set:
  *   bit 0  = E  (68020) / EI (68030) instruction cache enable
+ *   bit 3  = C  (68020) / CI (68030) clear instruction cache (reads as 0)
  *   bit 8  = ED (68030) data cache enable
+ *   bit 11 = CD (68030) clear data cache (reads as 0)
  *   bit 31 = DE (68040 and 68060) data cache enable
  *   bit 9  = FD (68030) freeze data cache
- *   bit 15 = IE (68040 and 68060) instruction cache enable
  *   bit 14 = NAI (68060) no allocate mode, instruction cache
  * The 68020 CACR only has bits 3:0.
+ *
+ * A CPU reset turns the caches off, but does not invalidate what is in
+ * them. The instruction cache may still hold code of the ROM image which
+ * ran before the reset (a different Kickstart bank, or an older version of
+ * this ROM at the same addresses). The probe must therefore never turn on
+ * an instruction cache which has not been cleared, or the CPU would
+ * execute that old code in place of the instructions following the MOVEC:
+ *   - On the 68020 and 68030, the cache is cleared by the same CACR write
+ *     which enables it.
+ *   - On the 68040 and 68060, the instruction cache enable bit (15) is not
+ *     probed at all. The data cache enable bit (31) is enough to tell
+ *     these CPUs from a 68020 or 68030, and no data is accessed while it
+ *     is set. cache_init() invalidates the caches before enabling them.
  *
  * Registers: d0 = result, d1 = test CACR value, d2 = MOVEC failed flag
  * (saved and restored), a0 = original CACR, a1 = original VBR.
@@ -78,19 +92,13 @@ __asm__(
 
      /* 68020 or later; a0 holds the original CACR */
 "   move.l  #68020, d0                                      \n"
-"   move.l  #0x80000101, d1     \n" // 68020/030 I cache, 030/040+ D cache
+"   move.l  #0x80000909, d1     \n" // 020/030 I enable + clear, 040+ D enable
 "   movec   d1, cacr            \n" // Check CACR bits
 "   movec   cacr, d1                                        \n"
 "   movec   a0, cacr            \n" // Restore CACR
 "   tst.l   d1                                              \n"
 "   beq.w   7f                  \n" // Unexpected: call it a 68020
-
-"   move.l  #0x8000, d1         \n" // CACR.IE (68040 and 68060)
-"   movec   d1, cacr                                        \n"
-"   movec   cacr, d1                                        \n"
-"   movec   a0, cacr            \n" // Restore CACR
-"   tst.l   d1                                              \n"
-"   beq.w   2f                  \n" // No CACR.IE: 68020 or 68030
+"   bpl.w   2f                  \n" // No CACR.DE: 68020 or 68030
 
 "   move.l  #68040, d0          \n" // 68040 or 68060
 "   move.l  #0x4000, d1         \n" // CACR.NAI (68060)
