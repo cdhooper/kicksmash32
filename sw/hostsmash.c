@@ -4311,7 +4311,9 @@ ks_port_list(ks_port_t *ports, uint max)
                                                       plen2) == 0))) {
                                         snprintf(ports[nports].serial,
                                                  sizeof (ports[nports].serial),
-                                                 "%s", parents[p].serial);
+                                                 "%.*s",
+                                                 (int) sizeof (parents[p].serial) - 1,
+                                                 parents[p].serial);
                                         break;
                                     }
                                 }

@@ -35,6 +35,16 @@ else
     TARGET_OS ?= $(OS)
 endif
 
+# MacOS ARM64 (Apple Silicon) cross-build from an Intel Mac:
+#     make macarm64
+ifeq ($(TARGET_OS),macarm64)
+    ifneq ($(OS),Darwin)
+    $(error The macarm64 target must be built on a macOS host)
+    endif
+    override TARGET_OS := Darwin
+    MAC_ARCH := arm64
+endif
+
 # Windows
 ifneq (,$(filter $(TARGET_OS),Windows_NT Windows win win32 win64))
     CFLAGS := $(filter-out -DALLOW_CREATE_LINK, $(CFLAGS))
@@ -73,6 +83,10 @@ endif
 ifneq (,$(filter $(TARGET_OS),win32))
     # Windows 32-bit
     LDFLAGS += -Lmingw_7.5.0_i686  # old version of pthread library for Win XP
+    # Newer MinGW headers call the 32-bit time_t functions by their *32
+    # names, which the old pthread library has under the original names.
+    LDFLAGS += -Wl,--defsym,_clock_gettime32=_clock_gettime
+    LDFLAGS += -Wl,--defsym,_pthread_cond_timedwait32=_pthread_cond_timedwait
     OBJDIR := objs.win32
     CC := i686-w64-mingw32-gcc
     LIBUSB_LIBS := $(LIBUSB_DIR)/MinGW32/static/libusb-1.0.a
@@ -101,16 +115,37 @@ ifeq ($(TARGET_OS),Darwin)
     CFLAGS += -DOSX #-lxml2 -I/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/usr/include/libxml2
     OBJDIR := objs.mac
     HSNET_SRCS += netif_macos_bpf.c
+    ifneq (,$(MAC_ARCH))
+        # Cross-build for another macOS architecture
+        MAC_ARCH_FLAGS := -arch $(MAC_ARCH) -mmacosx-version-min=11.0
+        CFLAGS  += $(MAC_ARCH_FLAGS)
+        LDFLAGS += $(MAC_ARCH_FLAGS)
+        OBJDIR  := objs.mac$(MAC_ARCH)
+
+        # Homebrew's libusb only supports the host architecture, so a
+        # static libusb for the target is built from source in $(OBJDIR).
+        LIBUSB_MAC_VER   := 1.0.30
+        LIBUSB_MAC_SRC   := libusb-$(LIBUSB_MAC_VER)
+        LIBUSB_MAC_TAR   := $(LIBUSB_MAC_SRC).tar.bz2
+        LIBUSB_MAC_URL   := https://github.com/libusb/libusb/releases/download/v$(LIBUSB_MAC_VER)/$(LIBUSB_MAC_TAR)
+        LIBUSB_MAC_DIR   := $(OBJDIR)/libusb
+        LIBUSB_MAC_LIB   := $(LIBUSB_MAC_DIR)/lib/libusb-1.0.a
+        LIBUSB_HDR       := $(LIBUSB_MAC_DIR)/include/libusb-1.0/libusb.h
+    endif
 endif
 
 #CFLAGS += -fanalyzer
 
 # libusb-1.0 provides DFU support for hostsmash --fwwrite
-ifeq (,$(filter $(TARGET_OS),Windows_NT Windows win win32 win64))
+ifneq (,$(MAC_ARCH))
+    LIBUSB_CFLAGS := -I$(dir $(LIBUSB_HDR))
+    LIBUSB_LIBS   := $(LIBUSB_MAC_LIB) -lobjc -framework IOKit \
+                     -framework CoreFoundation -framework Security
+else ifeq (,$(filter $(TARGET_OS),Windows_NT Windows win win32 win64))
     LIBUSB_CFLAGS := $(shell pkg-config --cflags libusb-1.0 2>/dev/null)
     LIBUSB_LIBS   := $(shell pkg-config --libs libusb-1.0 2>/dev/null)
 endif
-ifeq ($(TARGET_OS),Darwin)
+ifeq ($(TARGET_OS)$(MAC_ARCH),Darwin)
 ifeq (,$(LIBUSB_LIBS))
     # Homebrew libusb without pkg-config
     LIBUSB_PREFIX := $(shell brew --prefix libusb 2>/dev/null)
@@ -160,6 +195,13 @@ else
 QUIET   :=
 endif
 
+# Create a convenience symlink to the program in the current directory.
+# This is skipped for a macOS cross-build, since the name would collide
+# with that of the native build.
+ifeq (,$(MAC_ARCH))
+LINK_PROG = @rm -f $(notdir $@); ln -s $@
+endif
+
 nativeprog: $(HOSTSMASH_OPROG) $(HSNET_OPROG) $(CRCIT_OPROG)
 	@:
 
@@ -168,6 +210,8 @@ all: $(HOSTSMASH_OPROG) $(HSNET_OPROG) $(CRCIT_OPROG) win32 win64
 
 win32:
 	$(MAKE) --no-print-directory TARGET_OS=win32
+macarm64:
+	$(MAKE) --no-print-directory TARGET_OS=macarm64
 win win64:
 	$(MAKE) --no-print-directory TARGET_OS=win64
 
@@ -193,20 +237,17 @@ $(OBJDIR)/version.o: $(filter-out $(OBJDIR)/version.o,$(HOSTSMASH_OBJS) $(HSNET_
 $(HOSTSMASH_OPROG): $(HOSTSMASH_OBJS)
 	@echo Building $@
 	$(QUIET)$(CC) -o $@ $(HOSTSMASH_OBJS) $(LDFLAGS) $(HOSTSMASH_LIBS)
-	@rm -f $(HOSTSMASH_PROG)
-	@ln -s $@
+	$(LINK_PROG)
 
 $(HSNET_OPROG): $(HSNET_OBJS)
 	@echo Building $@
 	$(QUIET)$(CC) -o $@ $(HSNET_OBJS) $(LDFLAGS)
-	@rm -f $(HSNET_PROG)
-	@ln -s $@
+	$(LINK_PROG)
 
 $(CRCIT_OPROG): $(CRCIT_OBJS)
 	@echo Building $@
 	$(QUIET)$(CC) -o $@ $(CRCIT_OBJS) $(LDFLAGS)
-	@rm -f $(CRCIT_PROG)
-	@ln -s $@
+	$(LINK_PROG)
 
 $(sort $(HOSTSMASH_OBJS) $(HSNET_OBJS) $(CRCIT_OBJS)): Makefile | $(OBJDIR)
 	@echo Building $@
@@ -228,6 +269,25 @@ $(NPCAP_HDR):
 	unzip npcap-sdk-*.zip -d $(NPCAP_SDK_DIR)
 
 
+ifneq (,$(MAC_ARCH))
+$(HOSTSMASH_OPROG): $(LIBUSB_MAC_LIB)
+$(LIBUSB_MAC_LIB): $(LIBUSB_HDR)
+
+$(LIBUSB_MAC_TAR):
+	@echo Getting libusb source
+	curl -fL -o $@ $(LIBUSB_MAC_URL)
+
+$(LIBUSB_HDR): | $(LIBUSB_MAC_TAR) $(OBJDIR)
+	@echo Building libusb for macOS $(MAC_ARCH)
+	$(QUIET)rm -rf $(OBJDIR)/$(LIBUSB_MAC_SRC)
+	$(QUIET)tar -xjf $(LIBUSB_MAC_TAR) -C $(OBJDIR)
+	$(QUIET)cd $(OBJDIR)/$(LIBUSB_MAC_SRC) && \
+	    ./configure --host=aarch64-apple-darwin --prefix=$(CURDIR)/$(LIBUSB_MAC_DIR) \
+	                --enable-static --disable-shared \
+	                CC=$(CC) CFLAGS="-O2 $(MAC_ARCH_FLAGS)" \
+	                LDFLAGS="$(MAC_ARCH_FLAGS)" > configure.log 2>&1 && \
+	    $(MAKE) install > build.log 2>&1
+else
 $(LIBUSB_REL_FILE):
 	@echo Getting Windows libusb
 	wget https://github.com/libusb/libusb/releases/download/$(LIBUSB_REL)
@@ -236,6 +296,7 @@ $(LIBUSB_HDR): | $(LIBUSB_REL_FILE)
 	@echo Extracting Windows libusb
 	@mkdir -p $(LIBUSB_DIR)
 	@-(cd $(LIBUSB_DIR); 7z x ../$(LIBUSB_REL_FILE))
+endif
 
 clean:
 	@echo Cleaning
@@ -247,4 +308,4 @@ clean-all: clean
 
 verbose:
 
-.PHONY: all clean clean-all verbose nativeprog
+.PHONY: all clean clean-all verbose nativeprog win win32 win64 macarm64

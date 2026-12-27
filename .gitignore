@@ -64,6 +64,7 @@ sw/crcit
 sw/npcap-sdk
 sw/libusb-windows
 sw/libusb-*.7z
+sw/libusb-*.tar.bz2
 romswitcher/switcher.rom
 romswitcher/switcher
 romswitcher/unused/

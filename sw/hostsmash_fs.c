@@ -393,8 +393,8 @@ make_amiga_relpath(handle_ent_t **parent, const char *name)
     const char *nptr = name;
     const char *nstart;
     char *tptr;
-    char *colon;
-    char *slash;
+    const char *colon;
+    const char *slash;
 
     if (pathname == NULL)
         return (NULL);
@@ -1127,7 +1127,7 @@ amiga_perms_from_str(const char *aperms)
     for (ptr = aperms; *ptr != '\0'; ptr++) {
         if (*ptr != '-') {
             static const char permstr[] = "hsparwedx";
-            char *pos = strchr(permstr, *ptr);
+            const char *pos = strchr(permstr, *ptr);
             uint  bit;
             if (pos == NULL)
                 return (0xffffffff);

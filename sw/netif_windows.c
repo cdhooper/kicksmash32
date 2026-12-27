@@ -1010,7 +1010,7 @@ windows_set_mac(const uint8_t mac[6])
 static int
 get_or_create_virtual_mac(uint8_t mac[6])
 {
-    const char *filename = "virtual_mac.txt";
+    static const char filename[] = "virtual_mac.txt";
 
     /* 1. Attempt to open in the current working directory */
     FILE *fp = fopen(filename, "r");
@@ -1025,7 +1025,7 @@ get_or_create_virtual_mac(uint8_t mac[6])
             if (last_slash) {
                 *(last_slash + 1) = '\0'; // Truncate after trailing backslash
 
-                char full_path[MAX_PATH];
+                char full_path[MAX_PATH + sizeof (filename)];
                 snprintf(full_path, sizeof (full_path), "%s%s", exe_path,
                          filename);
                 fp = fopen(full_path, "r");

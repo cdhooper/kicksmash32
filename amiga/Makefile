@@ -116,7 +116,7 @@ QUIET   :=
 endif
 
 ifeq (, $(shell which $(CC) 2>/dev/null ))
-$(error "No $(CC) in PATH: maybe do PATH=$$PATH:/opt/amiga162rc28/bin")
+$(error "No $(CC) in PATH: maybe do PATH=$$PATH:/opt/amiga162rc29/bin")
 endif
 
 ICONS        := smashfs.info
