@@ -301,11 +301,15 @@ prom_id(void)
     return (RC_SUCCESS);
 }
 
+/*
+ * getchar_wait() waits up to the specified number of milliseconds for a
+ *                character from the host. Returns -1 on timeout.
+ */
 static int
-getchar_wait(uint pos)
+getchar_wait(uint msec)
 {
     int      ch;
-    uint64_t timeout = timer_tick_plus_msec(200);
+    uint64_t timeout = timer_tick_plus_msec(msec);
 
     while ((ch = getchar()) == -1)
         if (timer_tick_has_elapsed(timeout))
@@ -325,7 +329,7 @@ check_crc(uint32_t crc, uint spos, uint epos)
     uint32_t compcrc;
 
     for (pos = 0; pos < sizeof (compcrc); pos++) {
-        ch = getchar_wait(200);
+        ch = getchar_wait(1000);
         if (ch == -1) {
             sprintf(errbuf, "Receive timeout waiting for CRC %08lx at 0x%x\n",
                    crc, epos);
@@ -352,7 +356,12 @@ check_crc(uint32_t crc, uint spos, uint epos)
 static int
 check_rc(uint pos)
 {
-    int ch = getchar_wait(200);
+    /*
+     * Allow the host up to 1 second to send the status byte. A shorter
+     * wait (this was 200 ms) can expire if the host PC stalls briefly,
+     * which fails the EEPROM read or verify.
+     */
+    int ch = getchar_wait(1000);
     if (ch == -1) {
         printf("Receive timeout waiting for rc at 0x%x\n", pos);
         return (RC_TIMEOUT);

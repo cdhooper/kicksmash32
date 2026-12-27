@@ -1088,12 +1088,20 @@ config_dev(void)
     if (!SetCommState(dev_handle, &port))
         system_error("adjusting port settings");
 
-    /* Set short timeouts on the COM port */
+    /*
+     * Set a short read timeout on the COM port, but a long write timeout.
+     * When a write times out, Windows fails the WriteFile() with
+     * ERROR_SEM_TIMEOUT and does not report how much of the data was sent,
+     * so the write can be neither retried nor skipped safely. A short
+     * write timeout (this was 10 ms) can expire on some PCs during normal
+     * operation, which caused EEPROM verify and read to fail with
+     * "Bad CRC" (Kicksmash gives up waiting for the status byte).
+     */
     timeouts.ReadIntervalTimeout = MAXDWORD;
     timeouts.ReadTotalTimeoutMultiplier = 0;
     timeouts.ReadTotalTimeoutConstant = terminal_mode ? 100 : 0;
     timeouts.WriteTotalTimeoutMultiplier = 0;
-    timeouts.WriteTotalTimeoutConstant = 10;
+    timeouts.WriteTotalTimeoutConstant = 1000;
     if (!SetCommTimeouts(dev_handle, &timeouts))
         system_error("setting port time-outs.");
 
