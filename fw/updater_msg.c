@@ -891,29 +891,30 @@ execute_cmd(uint16_t cmd, uint16_t cmd_len)
             smash_id_t reply;
             const fw_info_t *fi;
             uint temp[3];
-            uint pos = 0;
+            uint pos;
             memset(&reply, 0, sizeof (reply));
             temp[0] = version_str[8 + 0] - '0';
             temp[1] = version_str[8 + 2] - '0';
             reply.si_ks_version[0] = SWAP16(temp[0]);
             reply.si_ks_version[1] = SWAP16(temp[1]);
-            if (pos == 0)
-                pos = 18;
-            else
-                pos += 8 + 7;
+            /*
+             * "Version 2.2 built YYYY-MM-DD HH:MM:SS"   (release)
+             * "Version 2.2+ built YYYY-MM-DD HH:MM:SS"  (development)
+             */
+            pos = (version_str[11] == '+') ? 19 : 18;
             /* Year-Month-Day */
-            temp[0] = atoi(&version_str[19]);
-            temp[1] = atoi(&version_str[24]);
-            temp[2] = atoi(&version_str[27]);
+            temp[0] = atoi(&version_str[pos]);
+            temp[1] = atoi(&version_str[pos + 5]);
+            temp[2] = atoi(&version_str[pos + 8]);
             reply.si_ks_date[0] = temp[0] / 100;
             reply.si_ks_date[1] = temp[0] % 100;
             reply.si_ks_date[2] = temp[1];
             reply.si_ks_date[3] = temp[2];
             pos += 11;
             /* Hour:Minute:Second */
-            temp[0] = atoi(&version_str[30]);
-            temp[1] = atoi(&version_str[33]);
-            temp[2] = atoi(&version_str[36]);
+            temp[0] = atoi(&version_str[pos]);
+            temp[1] = atoi(&version_str[pos + 3]);
+            temp[2] = atoi(&version_str[pos + 6]);
             reply.si_ks_time[0] = temp[0];
             reply.si_ks_time[1] = temp[1];
             reply.si_ks_time[2] = temp[2];
