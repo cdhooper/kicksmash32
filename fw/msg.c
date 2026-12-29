@@ -980,10 +980,27 @@ encap_add_crc:
 
     disable_irq();
 
-    /* Wait for OE to go low */
+    /*
+     * Wait for the next Amiga ROM read to end (OE rising edge).
+     *
+     * OE low must not be detected by polling the pin: the Amiga's OE pulse
+     * can be shorter than a pass through a polling loop, so the pulse
+     * could be missed. That is harmless for a normal reply (the Amiga
+     * just reads again), but a flash command sequence (KS_REPLY_WE)
+     * follows a single kick off read, and if that read is missed, all
+     * data written to the flash is one cycle late. The TIM5 CH1 capture
+     * flag is used instead to latch the edge. The capture DMA request is
+     * disabled while doing this, so the edge does not advance the DMA.
+     */
+    TIM_DIER(TIM5) &= ~TIM_DIER_CC1DE;
+    TIM_CCER(TIM5) = TIM_CCER_CC1E;  // Capture OE rising edge
+    TIM_SR(TIM5) = 0;                // Clear capture flag
     count = 0;
-    while (oe_input() != 0) {
+    while ((TIM_SR(TIM5) & TIM_SR_CC1IF) == 0) {
         if (count++ > 100000) {
+            TIM_CCER(TIM5) = 0;
+            TIM_SR(TIM5) = 0;
+            TIM_DIER(TIM5) |= TIM_DIER_CC1DE;
             enable_irq();
             if (timer_tick_has_elapsed(ks_timeout_timer))
                 ks_timeout_count = 0;
@@ -993,6 +1010,9 @@ encap_add_crc:
             goto oe_reply_end;
         }
     }
+    TIM_CCER(TIM5) = 0;
+    TIM_SR(TIM5) = 0;
+    TIM_DIER(TIM5) |= TIM_DIER_CC1DE;
 
     /* Wait for OE to go high before enabling DMA */
     count = 0;

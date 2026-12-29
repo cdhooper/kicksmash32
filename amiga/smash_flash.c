@@ -247,6 +247,14 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
      * WE strobe. On a 16-bit ROM bus (sm_rom_bus16), each address must
      * be generated with a single 16-bit read: a 32-bit read would be
      * split into two ROM bus cycles, giving the flash an extra write.
+     *
+     * Kicksmash might not notice the kick off read below, in which case
+     * it takes the first address read as the kick off instead. That read
+     * is then not a flash write, and returns the idle value which
+     * Kicksmash drives on the data pins (all zeros, or all ones with
+     * firmware older than 2.0) instead of the data being written. Retry
+     * the first address until the write data is seen. Neither idle value
+     * is the first data word of any flash command sequence.
      */
     addr = ROM_BASE + ((addrs[0] << smash_cmd_shift) & 0x7ffff);
     (void) *VADDR16(addr);  // Generate OE strobe to kick off DMA
@@ -258,7 +266,7 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
         for (pos = 0; pos < num_addr; pos++) {
             uint32_t addr = ROM_BASE + ((addrs[pos] << 1) & 0x7ffff);
             uint32_t val  = *VADDR16(addr);  // Generate address on the bus
-            if ((pos == 0) && (val == 0xffff)) {
+            if ((pos == 0) && ((val == 0xffff) || (val == 0x0000))) {
                 if (retry++ > 5) {
                     rc = MSG_STATUS_NO_REPLY; // Timed out waiting for Kicksmash
                     goto flash_cmd_cleanup;
@@ -271,7 +279,7 @@ flash_cmd_core(uint32_t cmd, void *arg, uint argsize)
         for (pos = 0; pos < num_addr; pos++) {
             uint32_t addr = ROM_BASE + ((addrs[pos] << 2) & 0x7ffff);
             uint32_t val  = *VADDR32(addr);  // Generate address on the bus
-            if ((pos == 0) && (val == 0xffffffff)) {
+            if ((pos == 0) && ((val == 0xffffffff) || (val == 0))) {
                 if (retry++ > 5) {
                     rc = MSG_STATUS_NO_REPLY; // Timed out waiting for Kicksmash
                     goto flash_cmd_cleanup;
