@@ -265,6 +265,9 @@ static uint
 cdc_write_packet(const uint8_t *buf, uint len)
 {
     uint count;
+#ifndef STM32F103xE
+    uint tries = 0;
+#endif
 
     usb_mask_interrupts();
 #ifndef STM32F103xE
@@ -275,6 +278,13 @@ cdc_write_packet(const uint8_t *buf, uint len)
      * the endpoint is idle and has no transmit complete pending. The
      * order of the two register reads matters: once the endpoint is seen
      * to be idle, a transmit complete can not newly occur.
+     *
+     * The handler can not run if this function was called with interrupts
+     * disabled or from an interrupt handler of the same or higher priority
+     * (printf from the Amiga message interrupt, for example). The transmit
+     * complete then remains pending for as long as this function waits, so
+     * the wait must be limited. The packet is reported as not sent, which
+     * the callers handle the same as a busy endpoint.
      */
     while (using_usb_interrupt) {
         if (OTG_FS_DIEPCTL(2) & OTG_DIEPCTL0_EPENA) {
@@ -285,6 +295,9 @@ cdc_write_packet(const uint8_t *buf, uint len)
             break;
         usb_unmask_interrupts();  // Let the handler run
         __asm__ volatile("nop");
+        __asm__ volatile("nop");
+        if (++tries > 4)
+            return (0);  // Handler is not able to run in this context
         usb_mask_interrupts();
     }
 #endif

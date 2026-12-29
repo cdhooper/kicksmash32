@@ -111,6 +111,7 @@ Kicksmash FW
 - Fixed Windows host "hostsmash verify" false failure bug.
   Cause was a STM32 USB transmit race which could strand data in the TX FIFO,
 - USB console now stops sending after 3 consecutive send timeouts (was 6).
+- Fixed reply timeout reporting to be after Kickstart ROM is back in place.
 
 hostsmash
 - Added --fwread, --fwwrite, and --fwverify for programming Kicksmash firmware.
@@ -374,6 +375,7 @@ ROM Switcher
   This included a work-around for a gcc 13/16 interrupt tail-call miscompile
 - Fixed bug where 68040/68060 cache might get enabled with stale code at reset
   This bug might have caused cold poweron or reboot to switcher to fail.
+- Fixed (minor) apostrophe key mapping bug (was reporting a comma)
 
 Smasher FW
 - Removed redundant smash_cmd.h

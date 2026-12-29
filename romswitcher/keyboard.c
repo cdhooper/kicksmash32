@@ -91,7 +91,7 @@ const struct {
     { 0x27,  'k',  'K' },
     { 0x28,  'l',  'L' },
     { 0x29,  ';',  ':' },
-    { 0x2a,  ',',  '"' },
+    { 0x2a,  '\'',  '"' },
     { 0x2b,    0,   0  },  // Key next to Return (regional)
     { 0x2c,    0,   0  },  // Undefined
     { 0x2d,  '4',  '4' },  // Keypad 4

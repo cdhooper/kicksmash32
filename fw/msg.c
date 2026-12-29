@@ -736,6 +736,7 @@ ks_reply(uint flags, uint status, uint rlen1, const void *rbuf1,
     uint      dma_left;
     uint      dma_last;
     uint16_t  rlen = rlen1 + rlen2;
+    const char *timeout_msg = NULL;
 
     /*
      * Configure DMA hardware to drive data pins from RAM when OE goes high
@@ -1002,11 +1003,7 @@ encap_add_crc:
             TIM_SR(TIM5) = 0;
             TIM_DIER(TIM5) |= TIM_DIER_CC1DE;
             enable_irq();
-            if (timer_tick_has_elapsed(ks_timeout_timer))
-                ks_timeout_count = 0;
-            if (ks_timeout_count++ < 4)
-                printf("OE low timeout\n");
-            ks_timeout_timer = timer_tick_plus_msec(1000);
+            timeout_msg = "OE low timeout\n";
             goto oe_reply_end;
         }
     }
@@ -1019,11 +1016,7 @@ encap_add_crc:
     while ((oe_input() == 0) || (flash_oe_input() == 0)) {
         if (count++ > 100000) {
             enable_irq();
-            if (timer_tick_has_elapsed(ks_timeout_timer))
-                ks_timeout_count = 0;
-            if (ks_timeout_count++ < 4)
-                printf("OE high timeout\n");
-            ks_timeout_timer = timer_tick_plus_msec(1000);
+            timeout_msg = "OE high timeout\n";
             goto oe_reply_end;
         }
     }
@@ -1089,6 +1082,19 @@ oe_reply_end:
 
     nvic_enable_irq(LOG_DMA_NVIC_IRQ);
     data_output(0x00000000);    // Return to pull-down of data pins
+
+    /*
+     * Report a timeout only now that the flash is driving the data pins
+     * again. Console output can be slow, and the Amiga is not able to
+     * read its ROM while Kicksmash holds the data pins.
+     */
+    if (timeout_msg != NULL) {
+        if (timer_tick_has_elapsed(ks_timeout_timer))
+            ks_timeout_count = 0;
+        if (ks_timeout_count++ < 4)
+            printf("%s", timeout_msg);
+        ks_timeout_timer = timer_tick_plus_msec(1000);
+    }
 
 #ifdef CAPTURE_GPIOS
     if (flags & KS_REPLY_RAW)
