@@ -387,8 +387,14 @@ transmit_success:
                     goto transmit_success;
                 usb_drop_packets++;
                 usb_drop_bytes += tlen;
-                if (usb_drops++ > 4)
+                if (++usb_drops >= 3) {
+                    /*
+                     * Third timeout in a row: the host is not reading
+                     * (the port is likely closed). Stop sending until
+                     * the host sends something.
+                     */
                     usb_console_active = false;
+                }
                 return (-1);  // Timeout
             }
             continue;
