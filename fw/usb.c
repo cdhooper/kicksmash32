@@ -251,6 +251,49 @@ static uint16_t gpos;                      // Progress position of current pkt
 #endif
 
 /*
+ * cdc_write_packet() queues a single packet for the data IN endpoint (0x82).
+ *
+ * The USB interrupt must be held off for the duration. The interrupt
+ * handler pops received packets from the receive FIFO, and on the STM32F107
+ * OTG core that must not happen between the words of a packet which is
+ * being pushed to the transmit FIFO. If it does, the packet is corrupted in
+ * the transmit FIFO and the data stream to the host ends up short. This was
+ * seen as hostsmash read / verify failures when the host sent a block
+ * status byte while the next block was being queued.
+ */
+static uint
+cdc_write_packet(const uint8_t *buf, uint len)
+{
+    uint count;
+
+    usb_mask_interrupts();
+#ifndef STM32F103xE
+    /*
+     * The interrupt handler sets NAK on an endpoint when it handles
+     * transmit complete. If that were to run after the next packet is
+     * queued here, that packet would be stuck. Only queue a packet when
+     * the endpoint is idle and has no transmit complete pending. The
+     * order of the two register reads matters: once the endpoint is seen
+     * to be idle, a transmit complete can not newly occur.
+     */
+    while (using_usb_interrupt) {
+        if (OTG_FS_DIEPCTL(2) & OTG_DIEPCTL0_EPENA) {
+            usb_unmask_interrupts();
+            return (0);  // Previous packet is still being sent
+        }
+        if ((OTG_FS_DIEPINT(2) & OTG_DIEPINTX_XFRC) == 0)
+            break;
+        usb_unmask_interrupts();  // Let the handler run
+        __asm__ volatile("nop");
+        usb_mask_interrupts();
+    }
+#endif
+    count = usbd_ep_write_packet(usbd_gdev, 0x82, buf, len);
+    usb_unmask_interrupts();
+    return (count);
+}
+
+/*
  * CDC_Transmit_FS() is used to put data in the USB transmit FIFO so that
  *                   the hardware can provide the data to the host.
  *
@@ -332,14 +375,14 @@ transmit_success:
             tlen = USB_MAX_EP2_SIZE / 2;
         }
         usb_poll();
-        count = usbd_ep_write_packet(usbd_gdev, 0x82, buf, tlen);
+        count = cdc_write_packet(buf, tlen);
         if (count == 0) {
             /* Wrote 0 bytes */
             if (timeout == 0) {
                 timeout = timer_tick_plus_msec(50);
             } else if (timer_tick_has_elapsed(timeout)) {
                 /* Try one last time */
-                count = usbd_ep_write_packet(usbd_gdev, 0x82, buf, tlen);
+                count = cdc_write_packet(buf, tlen);
                 if (count != 0)
                     goto transmit_success;
                 usb_drop_packets++;

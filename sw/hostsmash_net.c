@@ -29,6 +29,10 @@
 typedef unsigned int uint;
 #else
 #include <sys/wait.h>
+#include <limits.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>  /* _NSGetExecutablePath */
+#endif
 #endif
 
 #include "../fw/crc32.h"
@@ -957,6 +961,56 @@ win_append_arg(char *cmd, size_t cmdsize, const char *arg)
     cmd[pos]   = '\0';
     return (0);
 }
+#else
+/*
+ * netif_helper_path() gives the path of hostsmash_netif in the directory
+ *                     which holds the running hostsmash program. That is
+ *                     where hostsmash_netif is looked for when it is not
+ *                     found in the PATH. Returns 0 on success, 1 if the
+ *                     directory could not be determined or the path does
+ *                     not fit.
+ */
+static uint
+netif_helper_path(char *path, size_t pathsize)
+{
+    static const char helper[] = "hostsmash_netif";
+    char  exe[PATH_MAX];
+    char *slash;
+#ifdef __APPLE__
+    char     raw[PATH_MAX];
+    uint32_t rawsize = sizeof (raw);
+
+    /* The path given might be relative or a symlink; resolve it */
+    if ((_NSGetExecutablePath(raw, &rawsize) != 0) ||
+        (realpath(raw, exe) == NULL))
+        return (1);
+#else
+    /* Linux, then the equivalent names of other systems which have /proc */
+    static const char * const links[] = {
+        "/proc/self/exe", "/proc/curproc/file", "/proc/curproc/exe",
+    };
+    ssize_t len = -1;
+    uint    cur;
+
+    for (cur = 0; cur < sizeof (links) / sizeof (links[0]); cur++) {
+        len = readlink(links[cur], exe, sizeof (exe) - 1);
+        if (len > 0)
+            break;
+    }
+    if (len <= 0)
+        return (1);
+    exe[len] = '\0';
+#endif
+    slash = strrchr(exe, '/');
+    if (slash == NULL)
+        return (1);
+    slash[1] = '\0';
+    if (strlen(exe) + sizeof (helper) > pathsize)
+        return (1);
+    strcpy(path, exe);
+    strcat(path, helper);
+    return (0);
+}
 #endif
 
 #define NETIF_MAX_ARGS 32  // Maximum arguments passed to hostsmash_netif
@@ -1043,6 +1097,10 @@ netif_start(void)
      * of the pipes as ordinary CRT file descriptors -- which is what
      * lets netif_write() and netif_read_thread() below stay identical
      * on every platform, since they only ever see plain fds.
+     *
+     * CreateProcessW() is given just the name of hostsmash_netif.exe, so
+     * Windows searches for it. The first place it looks is the directory
+     * which hostsmash.exe was loaded from, and the PATH is last.
      */
     HANDLE p2c_read = NULL, p2c_write = NULL;
     HANDLE c2p_read = NULL, c2p_write = NULL;
@@ -1141,8 +1199,17 @@ netif_start(void)
         return (1);
     }
 #else
-    int parent_to_child[2];
-    int child_to_parent[2];
+    int  parent_to_child[2];
+    int  child_to_parent[2];
+    char helper_path[PATH_MAX];
+
+    /*
+     * hostsmash_netif is searched for in the PATH, and then in the
+     * directory which holds the hostsmash program. Work that directory
+     * out here, rather than in the child after fork().
+     */
+    if (netif_helper_path(helper_path, sizeof (helper_path)))
+        helper_path[0] = '\0';
 
     if (pipe(parent_to_child) < 0) {
         perror("Error creating transmission pipeline");
@@ -1178,8 +1245,21 @@ netif_start(void)
 
         execvp("hostsmash_netif", nargv);
 
-        perror("Failed launching hostsmash_netif");
-        exit(1);
+        if ((errno == ENOENT) && (helper_path[0] != '\0')) {
+            /* Not in the PATH; try the directory hostsmash is in */
+            execv(helper_path, nargv);
+            fprintf(stderr, "Failed launching hostsmash_netif: "
+                    "not found in PATH, and %s: %s\n",
+                    helper_path, strerror(errno));
+        } else {
+            perror("Failed launching hostsmash_netif");
+        }
+        /*
+         * _exit() and not exit(): stdout is now the pipe to hostsmash,
+         * and exit() would flush into it any output which hostsmash had
+         * buffered at the time of the fork().
+         */
+        _exit(1);
     }
 
     close(parent_to_child[0]);

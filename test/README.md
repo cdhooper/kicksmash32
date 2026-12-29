@@ -1,7 +1,7 @@
 # KickSmash test area
 
 This directory collects what is needed to test KickSmash firmware and
-the Amiga tools (smash, smashftp, smashfs, smashtool) on real Amigas:
+the Amiga tools (smash, smashftp, smashfs, smashnet, smashtool) on real Amigas:
 procedures, helper programs that drive the Amigas remotely (telnet, KVM
 keyboard/mouse/screen), and AmigaDOS test scripts. It is written for
 people and for coding agents who need to run or extend these tests.
@@ -59,6 +59,8 @@ Each helper prints its usage when run without arguments.
   mouse, finding the pointer, and Spider/PiKVM quirks.
 - [docs/test_plan.md](docs/test_plan.md): the tests, how to run them
   (scripted and manual), and how to record results.
+- [docs/smashnet_test.md](docs/smashnet_test.md): testing smashnet
+  (host network helper privilege, Amiga bring-up, checks, known problems).
 - [docs/firmware_update.md](docs/firmware_update.md): updating KickSmash
   firmware with smash and hostsmash, and recovering a board.
 - [docs/building.md](docs/building.md): building and installing the

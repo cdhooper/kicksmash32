@@ -22,6 +22,7 @@ tools, how to run it, and how to record the results.
 | smash bank read/write/verify | the Kickstart in bank `RB` is copied to the scratch bank, verified, read back (kstest_basic) | `smash verify` passes and host `cmp` of the readback matches |
 | smash fwwrite | `smash -y fwwrite` (kstest_fwwrite) | "Verified"; `smash -i` shows the new build date |
 | smashtool | GUI, manual (below) | "programmed and verified", "matches", host `cmp` |
+| smashnet | manual, see smashnet_test.md | DHCP address, ping without loss, telnet and smashftp over it |
 | hostsmash firmware update | `hostsmash -d <dev> -y -W fw.bin`, manual (below) | update verified, board comes back |
 
 The scratch bank (4 by default) is overwritten. kstest_basic saves its

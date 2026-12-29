@@ -324,6 +324,8 @@ static pthread_cond_t   rx_rb_cv  = PTHREAD_COND_INITIALIZER;
 #ifdef __MINGW32__
 static HANDLE           dev_handle        = INVALID_HANDLE_VALUE;
 static volatile bool    dev_write_failed  = FALSE;  // Writer saw error
+static HANDLE           dev_rd_event      = NULL;   // Overlapped read event
+static HANDLE           dev_wr_event      = NULL;   // Overlapped write event
 #else
 static int              dev_fd            = -1;
 static int              got_terminfo      = 0;
@@ -1046,12 +1048,85 @@ send_ll_bin(const void *buf, size_t len)
  * @return       RC_FAILURE - Failed to configure device.
  */
 #ifdef __MINGW32__
+/*
+ * The COM port is opened for overlapped I/O. Windows serializes all I/O
+ * on a handle which is not overlapped, so a write by th_serial_writer()
+ * which is slow to complete would also stop th_serial_reader() from
+ * receiving, and a read in progress would hold off a write. During
+ * EEPROM read and verify, that showed up as "Receive timeout" in the
+ * middle of a data block. With overlapped I/O, reads and writes are
+ * independent of each other.
+ *
+ * dev_io_done() waits for an overlapped read or write to finish, and
+ *               returns the number of bytes transferred in *count.
+ */
+static BOOL
+dev_io_done(HANDLE handle, BOOL started, OVERLAPPED *ov, DWORD *count)
+{
+    if (started)
+        return (TRUE);  // Completed immediately
+    if (GetLastError() != ERROR_IO_PENDING)
+        return (FALSE);
+    if (GetOverlappedResult(handle, ov, count, TRUE))
+        return (TRUE);
+    /* A port timeout is not a failure; *count has what was transferred */
+    return (GetLastError() == ERROR_TIMEOUT);
+}
+
+/*
+ * dev_read() reads whatever data is waiting at the COM port, returning
+ *            the number of bytes in *count (0 if there was none). FALSE
+ *            is returned on failure.
+ */
+static BOOL
+dev_read(void *buf, DWORD len, DWORD *count)
+{
+    HANDLE     handle = dev_handle;
+    OVERLAPPED ov;
+
+    *count = 0;
+    if (handle == INVALID_HANDLE_VALUE)
+        return (FALSE);
+    memset(&ov, 0, sizeof (ov));
+    ov.hEvent = dev_rd_event;
+    return (dev_io_done(handle, ReadFile(handle, buf, len, count, &ov),
+                        &ov, count));
+}
+
+/*
+ * dev_write() writes to the COM port. It returns once the data has been
+ *             sent or the port's write timeout expired, with the number
+ *             of bytes sent in *count. FALSE is returned on failure.
+ */
+static BOOL
+dev_write(const void *buf, DWORD len, DWORD *count)
+{
+    HANDLE     handle = dev_handle;
+    OVERLAPPED ov;
+
+    *count = 0;
+    if (handle == INVALID_HANDLE_VALUE)
+        return (FALSE);
+    memset(&ov, 0, sizeof (ov));
+    ov.hEvent = dev_wr_event;
+    return (dev_io_done(handle, WriteFile(handle, buf, len, count, &ov),
+                        &ov, count));
+}
+
 static rc_t
 config_dev(void)
 {
     COMMTIMEOUTS timeouts;
     DCB port;
     TIMECAPS timecaps;
+
+    /* Events for overlapped I/O (manual reset, as ReadFile requires) */
+    if (dev_rd_event == NULL)
+        dev_rd_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (dev_wr_event == NULL)
+        dev_wr_event = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if ((dev_rd_event == NULL) || (dev_wr_event == NULL))
+        system_error("creating I/O events");
 
     if (timeGetDevCaps(&timecaps, sizeof (timecaps)) == MMSYSERR_NOERROR) {
         // Set improved timer-accuracy for Sleep/Wait functions
@@ -1089,13 +1164,14 @@ config_dev(void)
         system_error("adjusting port settings");
 
     /*
-     * Set a short read timeout on the COM port, but a long write timeout.
-     * When a write times out, Windows fails the WriteFile() with
-     * ERROR_SEM_TIMEOUT and does not report how much of the data was sent,
-     * so the write can be neither retried nor skipped safely. A short
-     * write timeout (this was 10 ms) can expire on some PCs during normal
-     * operation, which caused EEPROM verify and read to fail with
-     * "Bad CRC" (Kicksmash gives up waiting for the status byte).
+     * Read timeouts: a read returns immediately with whatever data is
+     * waiting (th_serial_reader() polls the port).
+     *
+     * Write timeout: this is long because a write which times out can
+     * not be safely retried. A short write timeout (this was 10 ms) can
+     * expire on some PCs during normal operation, which caused EEPROM
+     * verify and read to fail with "Bad CRC" (Kicksmash gives up waiting
+     * for the status byte).
      */
     timeouts.ReadIntervalTimeout = MAXDWORD;
     timeouts.ReadTotalTimeoutMultiplier = 0;
@@ -1248,7 +1324,7 @@ top:
                                 0,
                                 NULL,
                                 OPEN_EXISTING,
-                                0,
+                                FILE_FLAG_OVERLAPPED,
                                 NULL);
     } while (dev_handle == INVALID_HANDLE_VALUE);
     dev_write_failed = FALSE;
@@ -1359,7 +1435,7 @@ th_serial_reader(void *arg)
 #ifdef __MINGW32__
         DWORD len;
         uint  idle = 0;
-        while (ReadFile(dev_handle, buf, sizeof (buf), &len, NULL))
+        while (dev_read(buf, sizeof (buf), &len))
 #else
         ssize_t len;
         while ((len = read(dev_fd, buf, sizeof (buf))) >= 0)
@@ -1484,7 +1560,7 @@ dev_write_all(const char *buf, uint len)
         DWORD count;
         if (dev_handle == INVALID_HANDLE_VALUE)
             return ((done > 0) ? (int) done : -1);
-        if (WriteFile(dev_handle, buf + done, len - done, &count, NULL) == 0) {
+        if (!dev_write(buf + done, len - done, &count)) {
             dev_write_failed = TRUE;  // Reader thread will reopen device
             return ((done > 0) ? (int) done : -1);
         }
@@ -1574,7 +1650,7 @@ serial_open(bool_t verbose)
                             0,
                             NULL,
                             OPEN_EXISTING,
-                            0,
+                            FILE_FLAG_OVERLAPPED,
                             NULL);
 
     if (dev_handle == INVALID_HANDLE_VALUE) {
@@ -3209,6 +3285,43 @@ amiga_is_in_reset(void)
     if (strstr(cmd_output, "not in reset") != NULL)
         return (0);
     return (1);
+}
+
+/*
+ * amiga_wait_reset_end() waits for a reset pulse of the Amiga to finish.
+ *
+ * Kicksmash ends a reset pulse on its own, 400 ms after "reset prom" or
+ * "reset amiga". While the pulse is active, the Amiga appears the same as
+ * when it is being held in reset. If hostsmash were to start a flash
+ * operation then, the pulse would end part way through and Kicksmash
+ * would fail the operation with "Amiga is not in reset". This happened
+ * when hostsmash was run again right after a previous run had finished,
+ * as hostsmash ends by taking the Amiga out of reset with "reset prom".
+ *
+ * @param  [in]  msec - Maximum time to wait in milliseconds.
+ *
+ * @return       1 - Amiga is still in reset (it is being held there).
+ * @return       0 - Amiga is not in reset.
+ * @return       -1 - Error communicating with Kicksmash.
+ */
+static int
+amiga_wait_reset_end(int msec)
+{
+    struct timeval tv_timeout;
+    int            state;
+
+    calc_timeout_msec(&tv_timeout, msec);
+    while ((state = amiga_is_in_reset()) == 1) {
+        /*
+         * The check itself can take longer than a reset pulse (the first
+         * command sent after the device is opened might need to retry),
+         * so check once more after the time limit.
+         */
+        if (time_has_elapsed(&tv_timeout))
+            return (amiga_is_in_reset());
+        time_delay_msec(50);
+    }
+    return (state);
 }
 
 static int
@@ -7215,7 +7328,11 @@ run_mode(uint mode, uint bank, uint baseaddr, uint len_specified,
         }
     }
 
-    switch (amiga_is_in_reset()) {
+    /*
+     * If the Amiga is in reset, give a reset pulse time to end. Should it
+     * remain in reset, then it is being held there (and is left that way).
+     */
+    switch (amiga_wait_reset_end(600)) {
         case -1:
             errx(EXIT_FAILURE, "Reset check failed");
         case 0:
