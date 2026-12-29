@@ -1,3 +1,402 @@
+Release 2.2
+
+Major changes since 2.1
+- Performance improvements for smashnet, smashfs, and smashftp.
+- smashfsrom can now boot an Amiga from a filesystem on the host.
+- Kicksmash firmware can now be updated from AmigaOS (in future releases).
+- Support for Kicksmash16 (hardware coming soon).
+- Several smashnet fixes and improvements (thanks Stefan!).
+- smashftp now has *, -r, -c, and tab filename completion.
+- hostsmash can now directly program Kicksmash (no need for dfu-util).
+- Fixed Windows host "hostsmash verify" false failure bug.
+- Identified and fixed many smashfs, hostsmash and firmware bugs.
+- New smashdiag to debug a non-booting Amiga
+
+Kicksmash FW
+- Minor SOCKET_OE fix to pin tests for Kicksmash1200 boards.
+- Enhanced DFU updater to also support in-band Kicksmash messages, and
+  added support for firmware read, write, and identify from the Amiga
+- Added persisting of current bank and mode across reboots
+  This allows the Amiga to keep running, but only if it can pause fetching
+  from the ROM during the reboot event.
+- Added ^C abort for DFU updater (only from serial console)
+- Sped up USB DFU firmware updates by changing host poll from 100ms to 10ms
+- Added "hostsmash --fwwrite" support for Windows.
+  This includes being able to tell Windows to associate WinUSB with a DFU dev.
+- Changed USB normal and DFU device exposed for better Windows support
+  Windows can now automatically bind the device to WinUSB, eliminating the
+  need for Zadig to do that.
+- Fixed GD32 USB bug where Windows disconnect/reconnect can hang the interface
+- Minor fix for pin tests. Give FLASH_OE time to start driving pins.
+- Three Amiga resets within 4 seconds will now also trigger a long reset.
+  This is to address keyboard adapters which can not hold a long reset.
+- Rapid reset count will clear if > 2 seconds since last reset
+- Added config flag "NO_RAPID_RESET" to disable rapid reset -> long reset.
+- Fixed 2MB and 4MB merged banks to select the correct ROM address lines.
+- Fixed stack overflow in KS_CMD_FLASH_CMD when too many addresses are sent
+- Fixed race where a message from the Amiga could be lost when USB host
+  checks for a message.
+- Fixed "prom bank longreset" being rejected whenever any banks were merged
+- Fixed KS_BANK_UNSETTEMP clearing a pending next-reset bank
+- Fixed 16-bit mode message replies (Amiga byte order and CRC at 32-bit bound)
+- Fixed KS_CMD_BANK_MERGE accepting a merge or unmerge when the last
+  bank in the range was invalid
+- Bank unmerge now requires the range to be exactly one whole merged group
+- Fixed board and bank names that could be stored without a NIL
+- Fixed KS_CMD_ID serial number copy overflowing into si_features
+- Fixed KS_GET_NV reading past the end of NV memory
+- KS_SET_NV now rejects a message that is shorter than its byte count
+- USB KS_CMD_MSG_STATE now expires stale states before replying
+- "reset prom" now applies a pending next-reset bank instead of clearing it
+- Removed EE_MODE_16_HIGH (flash mode 2), which no board uses
+- Fixed 32-bit message replies with an odd-length first chunk (wrapped
+  console output) sending misaligned data
+- Fixed 16-bit flash sector erase from the Amiga sending the program command
+- Fixed unaligned 32-bit PROM writes overflowing the stack and shifting data
+- Fixed PROM erase skipping the last sector when the start was not aligned
+- Fixed PROM erase wrapping past the end of flash and erasing block 0
+- Fixed STM32 flash byte write at an odd address causing a HardFault
+- Fixed STM32 flash write skipping 3 bytes at a 4-byte aligned address
+- Fixed USB GET_LINE_CODING returning stale data and ignoring the buffer size
+- Fixed console input lost when two interrupt sources add input at once
+- Fixed "what" replaying only part of the output after the buffer wrapped
+- Fixed ROM bank select pins left floating after a PROM access,
+  which could boot the wrong bank.
+- Fixed printf zero padding being placed before the sign or 0x prefix
+- Fixed printf %.Ns padding using the full string length
+- Fixed vsnprintf with a size of 0 writing a byte
+- Fixed the delete key reading past the end of the input line
+- Fixed expression evaluation reading past the end of the operator table
+- Fixed trailing whitespace not being trimmed after a single character
+- Fixed D31 being left with a pull-up when it was seen changing state
+- Flash timing delays are now rounded up instead of down
+- "prom bank merge" now rejects bank numbers that were truncated to 8 bits
+- Fixed a numeric width (such as d2S) dropping the flag that follows it
+- Fixed a long expanded command line argument overflowing the stack
+- Fixed top boot block erase on 2MB 0x22C4 parts, and added 0x22CC and 0x2223
+- Fixed "prom test" reading too much into its buffer and not checking all.
+- Fixed "test <addr> <len> ?" writing to flash after showing the patterns
+- Fixed "d" with a width over 64 (such as d72) overflowing its buffer
+- Fixed "gpio" with a pin number but no port writing outside its array
+- Fixed "loop" leaking memory when stopped with ^C
+- DFU now reports erase, program, verify, and address errors to dfu-util
+- DFU now rejects commands without an address (such as mass erase)
+- Fixed GD32 USB writes not waiting for the TX FIFO flush to complete
+- Fixed GD32 config update erase. It was broken on this part.
+- Fixed updater serial number overflowing the KS_CMD_ID reply
+- Config is now written before the old is invalidated (in case of power fail).
+- Fixed KS_CMD_GET NV and KS_CMD_CONS_OUTPUT reading stale data from a message that is too short
+- Fixed KS_CMD_MSG_LOCK reading stale data from a message that is too short
+- Fixed USB and Amiga messages being added to the same buffer at once, which could corrupt it
+- A command with too many arguments is now rejected instead of being run with some missing
+- Fixed d/c memory access with a width over 8 at an unaligned address causing a fault
+- Fixed "prom test" right after "prom id" reading the wrong flash ID
+- Config area now erases one page at a time, so a power loss won't kill it all
+- Fixed libopencm3 build warning "pattern recipe did not update peer target"
+- First round of Kicksmash16 implementation.
+  Tested with actual Kicksmash16, but not in real Amiga.
+- Removed requirement of board_rev >= 4 for 5V check to operate
+  All Rev 3 and below Kicksmash boards have been decommissioned.
+- Renamed "SOCKET_OE" to "FILTER_OE" to disambiguate.
+- "gpio" command GPIOs can now be different per board type and revision.
+- "prom test force" now tests flash even if pin tests fail.
+- Fixed "SOCKET_OE" to be "FILTER_OE" name to match current boards.
+- Removed support for Kicksmash board rev < 4.
+- Pin tests and flash interface changed significantly to handle 16-bit flash.
+- Improved code to detect Kicksmash is in an Amiga without KBRST connected
+- Fixed bug in 16-bit reply path timeout handling.
+- Increased USB->Amiga message performance by pulling all data pending at once
+  This increased smashftp get performance by ~30% on 68060
+- Fixed minor bug where the D31_pin is left pulled up when detected in Amiga.
+- Fixed Windows host "hostsmash verify" false failure bug.
+  Cause was a STM32 USB transmit race which could strand data in the TX FIFO,
+- USB console now stops sending after 3 consecutive send timeouts (was 6).
+
+hostsmash
+- Added --fwread, --fwwrite, and --fwverify for programming Kicksmash firmware.
+  No Windows support yet. MacOS support is untested. The --fwwrite option is
+  compatible with USB DFU, so it can work even with the STM32 ROM DFU.
+- Fixed "hostsmash -t COMMAND" not working when Kicksmash message mode is active
+- Added option to automatically name the bank which was just programmed
+- Fixed directory read of symlink which would overflow the reply buffer.
+- hostsmash now tracks locks itself, so open can now fail with IN_USE.
+- MODE_NEWFILE no longer truncates an in-use file.
+- Deleting a locked file is now rejected.
+- Handles now start with a random per-run index.
+- Unknown handles now get a STALE reply.
+- Volume directory entries now report the host epoch
+- Fixed uninitialized apath in set-date, set-owner, and set-protect.
+- Fixed byte endian of volume flags and file inode number.
+- Fixed bug where direct examine of a file returned 0 for the inode number.
+- Fixed get of modify date to return modify time instead of change time.
+- Fixed set of access date to not overwrite modify time.
+- Fixed get of file dates to return local time, matching set and read dir.
+- Fixed Windows file date get and set, which mangled the seconds value.
+- Removed open retry with O_CREAT: files are only created with HM_MODE_CREATE.
+- Fixed "dir/." to not report a trailing slash in the name
+- Fixed volume block size to use the statvfs-compatible fragment size.
+- Fixed seek on a file opened for write-only (didn't previously work at all).
+- Added HM_SEEK_FLAG_NOEXTEND to fail a seek before start or past end of file.
+- Fixed fpath crash with Amiga paths of 127 characters or longer.
+- Fixed rename to never replace an existing object (previously lost its data).
+- Fixed hard link creation, which used the Amiga path as the host target path.
+- Fixed write to report an error when not all data was written.
+- Fixed stack overflow when reading a .uaem file with long fields.
+- Fixed opening a directory to report the host's error instead of "not found".
+- Fixed volume size when statvfs() fails (previously reported garbage).
+- Fixed regular file create on Windows (prev. did nothing but reported success).
+- Fixed locks and open files to remain valid when they or a parent are renamed.
+- Fixed buffer overflow reading a link target longer than the request.
+- Fixed buffer overflows with paths longer than 2048 or 4096 bytes.
+- Fixed directory read of paths longer than about 1790 bytes.
+- Fixed ReadLink of a soft link whose target does not exist.
+- Fixed soft link to another volume, which pointed into the link's own volume.
+- Fixed soft link to an unexported volume (for example DH0:), now verbatim.
+- Fixed memory leak in file and directory create.
+- Rename never replaces an object, atomically where the host filesystem allows.
+- Fixed error status of failed requests when fs debug output is enabled.
+- Fixed write to honor HM_FLAG_SEEK0 and to refuse lengths over 16 MB.
+- Fixed soft link targets with "." or "", which were treated as ".."
+- Fixed open and delete without search permission to report a perm failure.
+- Now allows open of host filenames in a case-insensitive manner.
+- Message mode now survives the Kicksmash USB link going down.
+- Errors are no longer reported repeatedly while the device is gone.
+- Receive timeout with no data no longer reports "got CRC???".
+- Removed support for connecting to the MX29F1615 programmer.
+- The -f option is now only available as --fill
+- Fixed a path ending in "." leaving a trailing slash
+- Serial and name are now printed with a bounded length
+- A message refused because the Amiga locked the buffer is now retried
+  instead of dropped
+- Fixed Windows EEPROM verify and read failing (Bad CRC) on most ROM
+  images. Software flow control was left enabled on the COM port, so
+  Windows dropped every 0x11 and 0x13 byte received.
+- Added hostsmash detection of Kicksmash16 auto mode for auto byte swapping
+- Attempt to send a command now retries in case Kicksmash was in message mode.
+- Fix compile warnings with newer gcc and MingW
+- Add compile option for macOS ARM64
+- Increased communication timeouts to hopefully fix Windows verify failures.
+- Windows now uses overlapped I/O so slow writes can not hold off receive.
+- Fixed back-to-back hostsmash R/W/V failing due to reset still in progress.
+
+hostsmash network
+- Made the Amiga reachable from the local host on Linux
+  This was done by adding a "shim" to Linux macvtap that allows local packets.
+- Fixed byte swapping of network packet length from the Amiga.
+  This fixes larger packet sends from the Amiga.
+- Fixed timely send bug because hostsmash_netif stdin was buffered.
+  This fixes a bug where if multiple frames were queued only the first was sent.
+- Fixed bug where two network operations from the Amiga could collide.
+  Network pipe messages are now written atomically.
+- Fixed network desynchonization bug where frame write's result wasn't checked.
+- Network frames with an invalid length are now dropped (both send and receive).
+- Fixed bug where a partial received network frame could block sends.
+  Network frames are now read without blocking the poll loop.
+- hostsmash_netif is now also searched for in the hostsmash execution directory.
+- Fixed hostsmash_netif launch failure writing buffered output into the pipe.
+
+smash
+- Added fwread, fwwrite, and fwverify for programming Kicksmash firmware
+  This can be done while the Amiga remains running.
+- Fixed bug where "quiet" in "smash test" could print "Unavailable" each pass.
+- "bank unmerge" now requires the range to be exactly one whole merged group
+- Message buffer and remote message tests now take exclusive use of the
+  message buffers, so they no longer fail while smashfs is running
+- Message buffer test no longer leaves test messages behind when it fails
+- Added DiagROM v2 byte order detection
+- Added initial Kicksmash16 support
+- Compile change affecting smash smashfs smashftp smashnet smashtool
+  Programs are now compiled for 68000 so they run on everything
+  Added detection and handling of Kicksmash16
+  Flash routines are now common between smash, smashtool, and ROM Switcher
+- Fixed "smash test" clock test when on slow Amiga
+
+smashtool
+- Fixed gcc 6.5 compile warning
+- Added DiagROM v2 byte order detection
+- Added initial Kicksmash16 support
+- Fixed minor Window title bug
+- Added Firmware menu to Write, Read, and Verify Kicksmash firmware
+
+smashfs
+- Fixed ACTION_SAME_LOCK bug using uninitialized memory
+- Fixed ACTION_SEEK to handle negative offsets
+- Fixed ACTION_READ to limit request to buffer space and return -1 on error
+- Fixed ACTION_WRITE to return -1 on error and 0 for zero-length write.
+- Fixed ACTION_FINDOUTPUT to open the file before creating the lock
+- Fixed ACTION_{COPY_DIR CREATE_DIR LOCATE_OBJECT PARENT} to lose handle on fail
+- Fixed ACTION_EXAMINE_NEXT to close lock's own handle on corrupt entry
+- Fixed ACTION_EXAMINE to mark the root (volume) directory for rewind
+- Fixed ACTION_END to check for NULL
+- Fixed ACTION_FREE_LOCK to check for NULL
+- Fixed ACTIONPARENT to guard against an empty path
+- Fixed ACTION_READ_LINK to reject a zero-length buffer.
+- Fixed ACTION_RENAME_OBJECT to properly check name length
+- Fixed ACTION_MAKE_LINK to print the name using its length
+- Fixed ACTION_SET_{DATE DATES OWNER} to give the right action names.
+- Improved handling of CreatePort() and AllocMem() failures
+- Reuses existing DOS nodes instead of allocating new ones so locks stay valid.
+- Increased allocation size for long (255 character) directory entries.
+- Made smashfs wait up to 60 seconds on shutdown for locks to clear.
+- Removed blocking lock of DOS list on exit.
+- Shared and exclusive locks are now enforced through hostsmash
+- ACTION_CREATE_DIR now returns an exclusive lock (AmigaOS required).
+- smashfs can now detect hostsmash restart (which kills open handles).
+  This will lead to an immediate volume scan.
+- Fixed symlink following bug
+- Fixed ACTION_{FINDINPUT / FINDUPDATE} to reject opening a dir as a file.
+- Fixed ACTION_LOCATE_OBJECT to allow exclusive locks on dirs and read-only files.
+- Fixed ACTION_LOCATE_OBJECT to report the host's error "object not found".
+- Fixed BSTR name handling of names 128 characters or longer.
+- Fixed ACTION_FREE_LOCK to only close the handle of a valid lock.
+- Fixed ACTION_EXAMINE_NEXT to not read file content as directory entries.
+- Fixed volume removal to reply to packets still queued on the volume's port.
+- Fixed sm_fread() to not return partial data when a read fails.
+- Fixed sm_fsetdate() to return the date from the host reply for get operations.
+- Fixed opening a volume name which was renamed because of duplicates on Amiga.
+  Volume name is now stripped when passed to hostsmash.
+- Fixed ACTION_EXAMINE {OBJECT and NEXT} to not crash on a NULL lock
+- Fixed ACTION_CREATE_DIR to remove the new directory if it can't be opened.
+- Fixed host unavail svc, out of memory, and comm errors no longer report "bad number".
+- Fixed ACTION_SAME_LOCK to report LOCK_SAME_VOLUME for a NULL lock.
+- Fixed fib_NumBlocks to count blocks of the host filesystem block size.
+- Fixed volume name compare to fold only letters and to use the BSTR length.
+- Fixed ACTION_PARENT for host names containing ':'; the parent now comes from the host.
+- Fixed directory entry checks to verify the reply length before reading the entry.
+- ACTION_EXAMINE_NEXT with a NULL lock now lists the volume root.
+- Fixed ACTION_WRITE to never modify the caller's buffer
+- Changed ACTION_WRITE to write chunks up 64 KB at a time
+  This trades some performance for lower latency for other programs using KS.
+- Link failures are now reported (lost host) so later requests don't require timeout.
+- Fixed read after failed read (previously could drop data)
+- Fixed write after failed write (previously could write extra data)
+- Fixed ACTION_FINDOUTPUT (MODE_NEWFILE) to open RW so the file may also be read
+- Fixed ACTION_COPY_DIR and ACTION_PARENT to work in directories w/no read perm.
+- Fixed ACTION_SEEK to fail before start or past end of file, as FFS does.
+- Fixed ACTION_READ_LINK return length, short buffer and NULL lock to match FFS.
+- Fixed ACTION_SET_PROTECT to report host's error instead of "object not found".
+- Fixed read permission failures to report ERROR_READ_PROTECTED.
+- Fixed opening an unreadable dir as a file to report ERROR_OBJECT_WRONG_TYPE.
+- Fixed ACTION_READ_LINK to report ERROR_LINE_TOO_LONG for > 4096 byte paths.
+- Fixed Lock to report ERROR_READ_PROTECTED for a permission failure.
+- Changed from newlib to libnix to reduce object size.
+- Reduced the program size by not using 64-bit math.
+- Added ACTION_EXAMINE_FH, ACTION_COPY_DIR_FH, ACTION_PARENT_FH, and
+  ACTION_FH_FROM_LOCK. Some Workbench programs (DefIcons) require this.
+- Fixed a bug where smashfs can hold the Dos lock list hostage for too long
+  This could occur if smashfs is waiting for hostsmash, but it doesn't respond.
+- Added disk change events: Workbench icons now appear and disappear as
+  volumes come and go, and a "Please insert volume" requester closes
+  automatically when the volume returns.
+- Fixed rejected ACTION_READ, ACTION_WRITE, and ACTION_SEEK packets to return -1
+- Fixed OpenFromLock() of an exclusive lock failing with ERROR_OBJECT_IN_USE
+- Fixed ACTION_FH_FROM_LOCK reporting success + error code for an invalid lock.
+- Fixed ACTION_SAME_LOCK to leave Res2 at 0, as FFS does.
+- Added Workbench icon and ability to start/stop from Workbench.
+
+smashfsrom
+- Reduced the program size by not using 64-bit math.
+- Reduced program size by removing printf() calls which had no output.
+- Added gen_smashfsrom.sh script to build Kickstart ROM with smashfs
+- Added ability to boot Amiga from smashfs volume
+- Reduced code size further by removing serial debug output
+- Added disk change events
+- Reduced the ROM size by about 1.9 KB by removing the clib2 memory
+  allocator and atexit() use. This leaves 2044 bytes free in the ROM.
+- Reduced size of smashfsrom by 3 KB
+
+smashftp
+- Fixed "put" not truncating a larger existing file.
+- Fixed "put" open failure messages, which reported the wrong filename.
+- Enabled case-insensitive host filename matching when wildcards are used
+- Added progress display for get and put commands
+- Added filename completion for local and remote files
+- Added -c continue option to "get" and "put" commands
+- Added -r recursive directory get and put, including -r for directories
+  This should also work with -c continue.
+
+smashnet
+- Fixed bug where smashnet.device required a caller to have a large stack.
+  The transmit buffer was moved from the caller's stack, so Roadshow processes
+  with 4000 byte stacks now work.
+- Changed Kicksmash access code to use a variable address.
+- Sped up network send/receive by implementing a faster Kicksmash message path.
+  This was done by using the MMU to create an uncacheable alias of the ROM area.
+- Fixed KS message code to check for a working MMU before reading TC.
+- utility.library is now opened in the driver required by printf() error print.
+
+sm_file protocol
+- Added KM_STATUS_INUSE and KM_STATUS_STALE
+- Added HD_MODE_LOCK and HM_MODE_LOCK_EX for locking
+- Added host epoch in the volume node
+- Fixed sm_fread() buffer overrun when a reply has more data than declared len.
+- Fixed sm_fopen() sm_fread() sm_fseek() and sm_fpath() to reject short replies.
+- Fixed sm_fpath() for paths longer than one message (about 2000 bytes).
+- Changed sm_file.c from malloc() to AllocVec() to reduce code size.
+
+sm_msg protocol
+- Message senders now hold the smashmsg semaphore, keeping multi-part
+  messages together and allowing a program exclusive use of the buffers
+- Reply data and CRC are now read correctly when a reply begins in the
+  low 16 bits of a read (16-bit Amigas)
+- Fixed "smash test" performance drop introduced in the fix for odd-length
+  first chunks.
+- Improved overall IOPS from additional tweaking in the message interface.
+- Minor performance improvement (~2%) by using constant send math
+- Minor performance improvement (~3%) by using constant receive math
+- Further performance improvement on 32-bit platforms (~10%)
+- Increased IOPS by changing the SM message interface to only flush the cache
+  once and reduced the number of SuperState()/UserState() calls per IOP.
+  This nearly doubled IOPS on 68020+ CPUs.
+
+smashdiag
+- New ROM image and Python diagnostic scripts to help diagnose dead Amiga
+  It uses Kicksmash to capture an instruction trace. So long as the CPU
+  can fetch instructions, the cause of an Amiga with no video or serial
+  output can be diagnosed.
+  The Python code currently only supports Linux.
+
+ROM Switcher
+- Key down events for Save, Cancel, and Switch and Reboot are now actions
+  It used to be key up events, but Brian Carpignano says key down is better.
+- ROM Switcher will now also reset Amiga at "Switch and Reboot".
+- Serial is now printed with a bounded length
+- 68000 CPU support
+  Vectors are copied to RAM on 68000 and 68010
+  Added detection of 68000 and 68010 CPU
+  68000 and 68010 don't have CACR register.
+  switcher512.rom is a 512KB image for faster 68000 interrupt handling.
+- Low memory address remap to accommodate 68000 vectors
+- Disabled Zorro III probe for CPUs which do not support Zorro III.
+- Fixed Zorro II autoconfig error when the bus is not terminated (A500).
+- Fixed "smash test" for very slow CPU (VBlank was timing out).
+- Added support for gcc 13.2 and gcc 16
+  This included a work-around for a gcc 13/16 interrupt tail-call miscompile
+- Fixed bug where 68040/68060 cache might get enabled with stale code at reset
+  This bug might have caused cold poweron or reboot to switcher to fail.
+
+Smasher FW
+- Removed redundant smash_cmd.h
+- Fixed d/c memory access with a width over 8 at an unaligned address
+  causing a fault.
+- Changed to accommodate recognizing and testing Kicksmash16
+- Fixed Kicksmash present detection bug
+
+PCB
+- Added smasher rev3 PCB
+
+test
+- Added test directory structure with helper scripts and documentation on how
+  to access remote Amiga systems for automated testing.
+
+Doc
+- Update top level README.md
+- Added new doc section on SmashTool GUI.
+- Added "reset dfu" information to hardware programming guide.
+- Added Kicksmash32 information sheet
+
+----------------------------------------------------------------------------
+
 Release 2.1
 
 Major changes since 2.0
