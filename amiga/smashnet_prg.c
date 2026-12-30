@@ -203,19 +203,15 @@ main(void)
 #pragma GCC diagnostic ignored "-Warray-bounds="
     SysBase = *(struct ExecBase **)4UL;
 #pragma GCC diagnostic pop
-    DOSBase = (struct DosLibrary *)OpenLibrary("dos.library", 36);
-    if (DOSBase == NULL) {
-        return (RETURN_FAIL);
-    }
+    /*
+     * DOSBase and IntuitionBase are opened and closed by the C library
+     * startup code. They must not be closed or cleared here: the C
+     * library's exit code still uses DOSBase for stdio after main()
+     * returns, and calling through a NULL DOSBase crashes (Software
+     * Failure 8000000B).
+     */
     if (smash_message_init())
         goto cleanup;
-
-    IntuitionBase = (struct IntuitionBase *)
-                    OpenLibrary("intuition.library", 36);
-    if (IntuitionBase == NULL) {
-        printf("Unable to open intuition.library V36.\n");
-        goto cleanup;
-    }
 
     if (device_already_present()) {
         printf("%s is already installed.\n", SMASHNET_NAME);
@@ -343,13 +339,5 @@ cleanup:
      */
     host_msg_exit();
 
-    if (IntuitionBase != NULL) {
-        CloseLibrary((struct Library *)IntuitionBase);
-        IntuitionBase = NULL;
-    }
-    if (DOSBase != NULL) {
-        CloseLibrary((struct Library *)DOSBase);
-        DOSBase = NULL;
-    }
     return (result);
 }

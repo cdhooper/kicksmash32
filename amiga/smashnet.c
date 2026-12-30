@@ -12,6 +12,8 @@
 
 #include "smashnet.h"
 
+const char version_id[] = "\0$VER: smashnet.device "VERSION" ("BUILD_DATE")\r\n";
+
 static struct SmashNetContext *g_context;
 
 static const UWORD supported_commands[] = {
@@ -928,6 +930,19 @@ handle_config_interface(struct SmashNetDevice *device,
     BOOL was_online = device->online;
 
     if (!mac_is_zero(request->ios2_SrcAddr)) {
+        if (!mac_equal(device->station_address, request->ios2_SrcAddr)) {
+            /*
+             * The stack is overriding the hardware address. The host
+             * side must take it as well, or the host interface will
+             * not receive unicast frames sent to the new address.
+             */
+            uint rc = sm_nsetmac(request->ios2_SrcAddr);
+            if (rc != 0) {
+                static char ebuf[32];
+                sprintf(ebuf, "nsetmac failed %d", rc);
+                queue_debug(device->context, ebuf, NULL, (ULONG)-1, 0, 0);
+            }
+        }
         copy_mac(device->station_address, request->ios2_SrcAddr);
         if (flag_output) {
             static char buf[64];
@@ -1122,12 +1137,13 @@ device_begin_io(register struct SmashNetDevice *device __asm("a6"),
             } else {
                 datalen = request->ios2_DataLength + sizeof (ethhdr_t);
                 /*
-                 * XXX: SRC MAC might need to be assigned by hardware,
-                 *      not the network stack.
+                 * SANA-II: for a non-raw write, the driver supplies the
+                 * source address. ios2_SrcAddr is not an input, and
+                 * stacks such as AmiNetXDuo leave it zeroed.
                  */
                 memcpy(hdr->dstmac, request->ios2_DstAddr,
                        sizeof (hdr->dstmac));
-                memcpy(hdr->srcmac, request->ios2_SrcAddr,
+                memcpy(hdr->srcmac, device->station_address,
                        sizeof (hdr->srcmac));
                 hdr->type = request->ios2_PacketType;
                 if (opener == NULL || opener->copy_from_buff == NULL ||
@@ -1870,7 +1886,7 @@ smashnet_device_setup(struct SmashNetDevice *device,
     device->library.lib_Flags = LIBF_SUMUSED | LIBF_CHANGED;
     device->library.lib_Version = SMASHNET_VERSION;
     device->library.lib_Revision = SMASHNET_REVISION;
-    device->library.lib_IdString = (APTR)SMASHNET_IDSTRING;
+    device->library.lib_IdString = (APTR)version_id + 7;
     device->context = context;
 
     device->unit.unit_MsgPort.mp_Node.ln_Type = NT_MSGPORT;

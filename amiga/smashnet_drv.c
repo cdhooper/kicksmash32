@@ -140,7 +140,6 @@ fail:
 }
 
 static const char drv_name[] = SMASHNET_NAME;
-static const char drv_id[]   = SMASHNET_IDSTRING;
 
 /* Exec MakeLibrary() parameters: size, vectors, InitStruct table, init */
 static const APTR drv_init_table[4] = {
@@ -172,7 +171,7 @@ static const struct {
         NT_DEVICE,
         0,
         (char *) drv_name,
-        (char *) drv_id,
+        (char *) version_id + 7,
         (APTR) drv_init_table
     }
 };

@@ -168,6 +168,14 @@ $(FSROM_OBJS) $(FSROM_OBJS_D) $(SWITCH_OBJS): | $(ROM_OBJDIR)
 $(FSROM_OBJS_D): | $(ROM_OBJDIR_D)
 $(NETDRV_OBJS): | $(NETDRV_OBJDIR)
 
+.PHONY: version_rebuild
+
+UP_VERSION := $(OBJDIR)/update_version
+$(UP_VERSION): ../fw/version.c | $(OBJDIR)
+	touch $@
+
+$(OBJDIR)/fs_hand.o $(OBJDIR)/smash.o $(OBJDIR)/smashftp.o $(OBJDIR)/smashnet.o $(OBJDIR)/smashtool.o $(NETDRV_OBJDIR)/smashnet_drv.o $(ROM_OBJDIR)/fs_rom.o $(ROM_OBJDIR_D)/fs_rom.o $(ROM_OBJDIR_D)/romswitch.o: $(UP_VERSION)
+
 $(OBJS): Makefile $(SMASH_HDRS) | $(OBJDIR)
 	@echo Building $@
 	$(QUIET)$(CC) $(CFLAGS) -c $(filter %.c,$^) -Wa,-a,-ad >$(@:.o=.lst) -o $@

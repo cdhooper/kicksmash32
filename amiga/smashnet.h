@@ -42,7 +42,7 @@
 #define SMASHNET_NAME            "smashnet.device"
 #define SMASHNET_VERSION         1
 #define SMASHNET_REVISION        0
-#define SMASHNET_IDSTRING        "smashnet.device 1.0 (06.08.2026)\r\n"
+#define SMASHNET_IDSTRING        "smashnet.device "VERSION" ("BUILD_DATE")\r\n"
 #define SMASHNET_UNIT            0
 #define SMASHNET_MTU             1500UL
 #define SMASHNET_RAW_MTU         1514UL
@@ -182,6 +182,8 @@ extern uint    sm_net_open;   /* 0=not open, 1=open, 2=open failed */
 
 /* Exec device vector table (Open, Close, Expunge, Reserved, BeginIO, Abort) */
 extern const ULONG smashnet_device_vectors[];
+
+extern const char version_id[];
 
 /* Common code: smashnet.c */
 struct SmashNetContext *smashnet_context_alloc(void);

@@ -16,6 +16,7 @@
 #include "util.h"
 #include "cache.h"
 #else
+#include <exec/execbase.h>  // CACRF_* (not pulled in by older NDK inlines)
 #include <devices/cd.h>
 #include <inline/timer.h>
 #include <inline/exec.h>

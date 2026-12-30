@@ -32,15 +32,6 @@
  * THE AUTHOR ASSUMES NO LIABILITY FOR ANY DAMAGE ARISING OUT OF THE USE
  * OR MISUSE OF THIS UTILITY OR INFORMATION REPORTED BY THIS UTILITY.
  */
-#ifndef VERSION
-#define VERSION "0.0"
-#endif
-#ifndef BUILD_DATE
-#define BUILD_DATE __DATE__
-#endif
-#ifndef BUILD_TIME
-#define BUILD_TIME __TIME__
-#endif
 const char *version = "\0$VER: smashtool "VERSION" ("BUILD_DATE") "
                       "\xA9 Chris Hooper";
 
