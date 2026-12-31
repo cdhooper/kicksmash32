@@ -50,6 +50,25 @@ void lcrc32_init(void);
 #endif
 uint send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
                    void *reply, uint replymax, uint *replyalen);
+
+/*
+ * CRC values handed between send_cmd_core_dcrc() and its caller, which
+ * does the CRC calculations outside of the time-critical code.
+ */
+typedef struct {
+    uint32_t dc_send_crc;   // CRC of message to send, from sm_msg_crc()
+    uint32_t dc_hdr_crc;    // CRC of reply length and status
+    uint32_t dc_reply_crc;  // CRC sent by Kicksmash
+    uint     dc_reply_len;  // Reply data length sent by Kicksmash
+    uint     dc_check;      // Reply CRC must be checked
+} sm_crc_defer_t;
+#if !defined(ROMFS) && !defined(STANDALONE)
+uint send_cmd_core_dcrc(uint16_t cmd, void *arg, uint16_t arglen,
+                        void *reply, uint replymax, uint *replyalen,
+                        sm_crc_defer_t *dc);
+uint32_t sm_msg_crc(uint16_t cmd, const void *arg, uint16_t arglen);
+uint sm_reply_crc_check(uint rc, const sm_crc_defer_t *dc, const void *reply);
+#endif
 void send_cmd_core_begin(void);
 void send_cmd_core_end(void);
 

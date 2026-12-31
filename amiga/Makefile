@@ -20,7 +20,8 @@ OBJDIR       := objs
 ROM_OBJDIR   := objs.rom
 ROM_OBJDIR_D := objs.rom_d
 NETDRV_OBJDIR := objs.netdrv
-CRC32_C      := ../fw/crc32.c
+# 68k CRC-32 for AmigaOS programs (ROM programs have their own in sm_msg_core.c)
+CRC32_C      := crc32_68k.c
 SMASH_SRCS   := smash.c smash_flash.c smash_flash_cli.c smash_fw.c sm_msg.c \
 		sm_msg_core.c cpu_control.c $(CRC32_C)
 SMASH_HDRS   := cpu_control.h sm_msg.h sm_file.h host_cmd.h smash.h \

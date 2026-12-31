@@ -1864,7 +1864,7 @@ get_file(const char *src, const char *dst, uint resume)
     uint64_t filesize = 0;
     uint64_t time_start;
     uint64_t time_end;
-    FILE    *fp;
+    BPTR     fh;
     progress_t prog;
     struct DateStamp datestamp;
 
@@ -1913,11 +1913,16 @@ get_file(const char *src, const char *dst, uint resume)
             sm_fclose(handle);
             return (RC_FAILURE);
         }
-        fp = fopen(dst, "a");
+        /* Continue: append to the existing local file */
+        fh = Open((STRPTR) dst, MODE_OLDFILE);
+        if ((fh != 0) && (Seek(fh, 0, OFFSET_END) < 0)) {
+            Close(fh);
+            fh = 0;
+        }
     } else {
-        fp = fopen(dst, "w");
+        fh = Open((STRPTR) dst, MODE_NEWFILE);
     }
-    if (fp == NULL) {
+    if (fh == 0) {
         printf("Failed to open %s for write\n", dst);
         sm_fclose(handle);
         return (RC_FAILURE);
@@ -1930,7 +1935,7 @@ get_file(const char *src, const char *dst, uint resume)
     while (pos < filesize) {
         if (is_user_abort()) {
             printf("^C\n");
-            fclose(fp);
+            Close(fh);
             sm_fclose(handle);
             return (RC_USR_ABORT);
         }
@@ -1947,8 +1952,8 @@ failed_to_read:
         }
         if (flag_debug)
             printf("got %u bytes\n", rlen);
-        bytes = fwrite(data, 1, rlen, fp);
-        if (bytes < rlen) {
+        bytes = Write(fh, data, rlen);
+        if (bytes < (int) rlen) {
             printf("Failed to write all bytes to %s at pos %x\n",
                    dst, (uint) pos);
             rc = RC_FAILURE;
@@ -1965,7 +1970,7 @@ failed_to_read:
     if (flag_debug)
         printf("%u usec  ", diff);
     printf(" %u KB/sec\n", calc_kb_sec(diff, pos - start_pos));
-    fclose(fp);
+    Close(fh);
     sm_fclose(handle);
 
     if (SetProtection(dst, fileperms) == 0)
@@ -3932,7 +3937,7 @@ put_file(const char *src, const char *dst, uint resume)
     uint     mode = HM_MODE_WRITE | HM_MODE_CREATE | HM_MODE_TRUNC;
     char    *bufptr;
     char    *bufdata;
-    FILE    *fp;
+    BPTR     fh;
     handle_t handle;
     uint64_t pos = 0;
     uint64_t start_pos = 0;
@@ -3971,8 +3976,8 @@ put_file(const char *src, const char *dst, uint resume)
             mode &= ~HM_MODE_TRUNC;
     }
 
-    fp = fopen(src, "r");
-    if (fp == NULL) {
+    fh = Open((STRPTR) src, MODE_OLDFILE);
+    if (fh == 0) {
         printf("Failed to open %s for read\n", src);
         return (RC_FAILURE);
     }
@@ -3980,7 +3985,7 @@ put_file(const char *src, const char *dst, uint resume)
     rc = sm_fopen(cwd_handle, dst, mode, &type, fib.fib_Protection, &handle);
     if (rc != KM_STATUS_OK) {
         printf("Failed to open %s for write: %s\n", dst, smash_err(rc));
-        fclose(fp);
+        Close(fh);
         return (RC_FAILURE);
     }
     if (start_pos != 0) {
@@ -3988,9 +3993,9 @@ put_file(const char *src, const char *dst, uint resume)
         rc = sm_fseek(handle, SEEK_OFFSET_BEGINNING, start_pos, &new_pos,
                       NULL, HM_SEEK_FLAG_NOEXTEND);
         if ((rc != KM_STATUS_OK) || (new_pos != start_pos) ||
-            (fseek(fp, (long) start_pos, SEEK_SET) != 0)) {
+            (Seek(fh, (LONG) start_pos, OFFSET_BEGINNING) < 0)) {
             printf("Failed to seek %s to %u\n", dst, (uint) start_pos);
-            fclose(fp);
+            Close(fh);
             sm_fclose(handle);
             return (RC_FAILURE);
         }
@@ -4000,7 +4005,7 @@ put_file(const char *src, const char *dst, uint resume)
     if (bufptr == NULL) {
         printf("Failed to allocate %u bytes\n",
                buflen + sizeof (hm_freadwrite_t));
-        fclose(fp);
+        Close(fh);
         sm_fclose(handle);
         return (RC_FAILURE);
     }
@@ -4018,15 +4023,15 @@ put_file(const char *src, const char *dst, uint resume)
         if (is_user_abort()) {
             printf("^C\n");
             free(bufptr);
-            fclose(fp);
+            Close(fh);
             sm_fclose(handle);
             return (RC_USR_ABORT);
         }
         rlen = buflen;
         if (rlen > filesize - pos)
             rlen = filesize - pos;
-        bytes = fread(bufdata, 1, rlen, fp);
-        if (bytes < rlen) {
+        bytes = Read(fh, bufdata, rlen);
+        if (bytes < (int) rlen) {
             printf("Failed to read all bytes from %s at pos %x\n",
                    src, (uint) pos);
             rc = RC_FAILURE;
@@ -4051,7 +4056,7 @@ put_file(const char *src, const char *dst, uint resume)
         printf("%u usec  ", diff);
     printf(" %u KB/sec\n", calc_kb_sec(diff, pos - start_pos));
     free(bufptr);
-    fclose(fp);
+    Close(fh);
     sm_fclose(handle);
     return (rc);
 }

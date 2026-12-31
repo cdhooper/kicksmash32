@@ -246,11 +246,12 @@ rom_wait_normal(uint32_t romval)
  * to KickSmash as reads of the ROM. Each 16-bit value is sent as an
  * address, shifted by shift (1 on a 16-bit ROM bus, 2 on a 32-bit ROM bus).
  * The caller passes a constant shift, so that the compiler can fold the
- * shift into the address calculation. Returns the message CRC.
+ * shift into the address calculation. If dc is not NULL, it supplies the
+ * message CRC, which is then not calculated here. Returns the message CRC.
  */
 static inline __attribute__((always_inline)) uint32_t
 sm_send_msg(uintptr_t rom_base, uint16_t cmd, uint16_t arglen,
-            const uint16_t *argbuf, const uint shift)
+            const uint16_t *argbuf, const uint shift, sm_crc_defer_t *dc)
 {
     uint     pos;
     uint     count;
@@ -263,9 +264,13 @@ sm_send_msg(uintptr_t rom_base, uint16_t cmd, uint16_t arglen,
     (void) *VADDR16(rom_base + (0x0117 << shift));
 
     (void) *VADDR16(rom_base + ((uint) arglen << shift));
-    crc = crc32(0, &arglen, sizeof (arglen));
-    crc = crc32(crc, &cmd, sizeof (cmd));
-    crc = crc32(crc, argbuf, arglen);
+    if (dc != NULL) {
+        crc = dc->dc_send_crc;  // Calculated by the caller: sm_msg_crc()
+    } else {
+        crc = crc32(0, &arglen, sizeof (arglen));
+        crc = crc32(crc, &cmd, sizeof (cmd));
+        crc = crc32(crc, argbuf, arglen);
+    }
     (void) *VADDR16(rom_base + ((uint) cmd << shift));
 
     /* Send message payload */
@@ -625,10 +630,10 @@ sm_start_reply(uintptr_t rom_base, uint16_t arglen, uint replymax)
  * replylen is the length of the reply buffer.
  *
  */
-TEXT_TO_RAM
-uint
-send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
-              void *reply, uint replymax, uint *replyalen)
+static inline __attribute__((always_inline)) uint
+send_cmd_core_impl(uint16_t cmd, void *arg, uint16_t arglen,
+                   void *reply, uint replymax, uint *replyalen,
+                   sm_crc_defer_t *dc)
 {
     const uintptr_t rom_base = SM_ROM_BASE;
     uint32_t  crc = 0;
@@ -643,13 +648,13 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
      * width, so the shift and the bus width are constants within them.
      */
     if (smash_cmd_shift == 1) {
-        (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 1);
+        (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 1, dc);
         sm_start_reply(rom_base, arglen, replymax);
         replystatus = sm_recv_reply16(rom_base, reply, replymax, replyalen,
                                       rombase_value, &replylen, &crc,
                                       &replycrc);
     } else {
-        (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 2);
+        (void) sm_send_msg(rom_base, cmd, arglen, argbuf, 2, dc);
         sm_start_reply(rom_base, arglen, replymax);
         replystatus = sm_recv_reply32(rom_base, reply, replymax, replyalen,
                                       rombase_value, &replylen, &crc,
@@ -662,8 +667,13 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
     }
 
     if (((replystatus & 0xffff0000) == 0) && (replystatus != KS_STATUS_CRC)) {
-        crc = crc32(crc, reply, replylen);
-        if (crc != replycrc) {
+        if (dc != NULL) {
+            /* The caller checks the reply CRC: sm_reply_crc_check() */
+            dc->dc_check     = 1;
+            dc->dc_hdr_crc   = crc;
+            dc->dc_reply_crc = replycrc;
+            dc->dc_reply_len = replylen;
+        } else if ((crc = crc32(crc, reply, replylen)) != replycrc) {
 #ifdef SM_MSG_DEBUG
             *VADDR32(0x7770000) = crc;
             *VADDR32(0x7770004) = replycrc;
@@ -684,3 +694,72 @@ send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
         rom_wait_normal(rombase_value);
     return (replystatus);
 }
+
+TEXT_TO_RAM
+uint
+send_cmd_core(uint16_t cmd, void *arg, uint16_t arglen,
+              void *reply, uint replymax, uint *replyalen)
+{
+    return (send_cmd_core_impl(cmd, arg, arglen, reply, replymax, replyalen,
+                               NULL));
+}
+
+#if !defined(ROMFS) && !defined(STANDALONE)
+/*
+ * send_cmd_core_dcrc
+ * ------------------
+ * This is send_cmd_core() with the CRC calculations done by the caller,
+ * so that they need not run with the data cache off and interrupts
+ * disabled. They are a large part of the message time: with the data
+ * cache off, a 68040 only calculates about 680 KB/sec.
+ *
+ * Before the call, set dc->dc_send_crc = sm_msg_crc() and dc->dc_check = 0.
+ * After the call (and after the cache is back on), the return value must
+ * be passed through sm_reply_crc_check().
+ *
+ * Not for flash commands, which need the ROM state handling that
+ * send_cmd_core() does when the reply CRC is bad.
+ */
+uint
+send_cmd_core_dcrc(uint16_t cmd, void *arg, uint16_t arglen,
+                   void *reply, uint replymax, uint *replyalen,
+                   sm_crc_defer_t *dc)
+{
+    return (send_cmd_core_impl(cmd, arg, arglen, reply, replymax, replyalen,
+                               dc));
+}
+
+/*
+ * sm_msg_crc
+ * ----------
+ * Calculates the CRC of a message to send: length, command, and data.
+ */
+uint32_t
+sm_msg_crc(uint16_t cmd, const void *arg, uint16_t arglen)
+{
+    uint32_t crc;
+    uint16_t hdr[2];
+
+    hdr[0] = arglen;
+    hdr[1] = cmd;
+    crc = crc32(0, hdr, sizeof (hdr));
+    return (crc32(crc, arg, arglen));
+}
+
+/*
+ * sm_reply_crc_check
+ * ------------------
+ * Checks the CRC of the reply received by send_cmd_core_dcrc(). Returns
+ * rc (that function's return value), or MSG_STATUS_BAD_CRC if the CRC
+ * does not match.
+ */
+uint
+sm_reply_crc_check(uint rc, const sm_crc_defer_t *dc, const void *reply)
+{
+    if (dc->dc_check &&
+        (crc32(dc->dc_hdr_crc, reply, dc->dc_reply_len) != dc->dc_reply_crc)) {
+        return (MSG_STATUS_BAD_CRC);
+    }
+    return (rc);
+}
+#endif

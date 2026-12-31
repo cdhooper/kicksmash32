@@ -61,6 +61,8 @@ Each helper prints its usage when run without arguments.
   (scripted and manual), and how to record results.
 - [docs/smashnet_test.md](docs/smashnet_test.md): testing smashnet
   (host network helper privilege, Amiga bring-up, checks, known problems).
+- [docs/netbench.md](docs/netbench.md): TCP send/receive throughput and
+  transaction rate benchmark (netbench), with smashnet results.
 - [docs/firmware_update.md](docs/firmware_update.md): updating KickSmash
   firmware with smash and hostsmash, and recovering a board.
 - [docs/building.md](docs/building.md): building and installing the

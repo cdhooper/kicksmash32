@@ -142,6 +142,7 @@ static struct {
     void     *reply;
     uint      replymax;
     uint     *replyalen;
+    sm_crc_defer_t *dc;
     uint      rc;
 } send_cmd_sv_args;
 
@@ -179,9 +180,10 @@ send_cmd_sv(void)
     MMU_DISABLE();
 
     send_cmd_sv_args.rc =
-        send_cmd_core(send_cmd_sv_args.cmd, send_cmd_sv_args.arg,
-                      send_cmd_sv_args.arglen, send_cmd_sv_args.reply,
-                      send_cmd_sv_args.replymax, send_cmd_sv_args.replyalen);
+        send_cmd_core_dcrc(send_cmd_sv_args.cmd, send_cmd_sv_args.arg,
+                           send_cmd_sv_args.arglen, send_cmd_sv_args.reply,
+                           send_cmd_sv_args.replymax,
+                           send_cmd_sv_args.replyalen, send_cmd_sv_args.dc);
 
     MMU_RESTORE();
     if (cpu_type >= 68030)
@@ -196,6 +198,23 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
     uint rc;
 
 #if !defined(ROMFS) && !defined(STANDALONE)
+    sm_crc_defer_t  dcbuf;
+    sm_crc_defer_t *dc = NULL;
+
+    /*
+     * The message CRC is calculated here, and the reply CRC is checked
+     * below, instead of in send_cmd_core(). That keeps both out of the
+     * time when interrupts and the data cache are off. With the data
+     * cache off, the CRC calculation alone took a third of the message
+     * time on a 68040. Flash commands are left to send_cmd_core(), which
+     * also handles the ROM state when the reply CRC is bad.
+     */
+    if ((cmd & 0xf0) != KS_CMD_FLASH_READ) {
+        dc = &dcbuf;
+        dc->dc_check    = 0;
+        dc->dc_send_crc = sm_msg_crc(cmd, arg, arglen);
+    }
+
     /*
      * With the cache-inhibited ROM alias from sm_rom_alias_open(), the
      * ROM accesses already bypass the data cache and the MMU remapping
@@ -214,9 +233,10 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
          * 68060 A4000; use twice that.
          */
         cia_spin(SM_ALIAS_GAP_TICKS);
-        rc = send_cmd_core(cmd, arg, arglen, reply, replymax, replyalen);
+        rc = send_cmd_core_dcrc(cmd, arg, arglen, reply, replymax, replyalen,
+                                dc);
         INTERRUPTS_ENABLE();
-        return (rc);
+        goto check_crc;
     }
 
     /*
@@ -224,9 +244,10 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
      * there is no need to enter Supervisor state.
      */
     if (cpu_type < 68020) {
-        rc = send_cmd_core(cmd, arg, arglen, reply, replymax, replyalen);
+        rc = send_cmd_core_dcrc(cmd, arg, arglen, reply, replymax, replyalen,
+                                dc);
         INTERRUPTS_ENABLE();
-        return (rc);
+        goto check_crc;
     }
 
     /*
@@ -243,9 +264,14 @@ send_cmd(uint16_t cmd, void *arg, uint16_t arglen,
     send_cmd_sv_args.reply     = reply;
     send_cmd_sv_args.replymax  = replymax;
     send_cmd_sv_args.replyalen = replyalen;
+    send_cmd_sv_args.dc        = dc;
     Supervisor((ULONG (*)()) send_cmd_sv);
     rc = send_cmd_sv_args.rc;
     INTERRUPTS_ENABLE();
+
+check_crc:
+    if (dc != NULL)
+        rc = sm_reply_crc_check(rc, dc, reply);
     return (rc);
 #else
     SUPERVISOR_STATE_ENTER();
@@ -1054,6 +1080,34 @@ host_tag_free(uint tag)
 #define SEND_MSG_MAX 2000
 
 /*
+ * host_send_wait_space
+ * --------------------
+ * Called after Kicksmash refused a message because its Amiga -> USB
+ * buffer was full (KS_STATUS_BADLEN). Waits until Kicksmash reports
+ * room for len bytes, or about 30 ms have passed.
+ *
+ * Sending the message again just to find out whether it fits is
+ * expensive: the whole message (up to 2000 bytes) is clocked out, and a
+ * refused message is followed by a 5 ms ROM recovery wait. A
+ * KS_CMD_MSG_INFO query is a few words.
+ */
+static void
+host_send_wait_space(uint len)
+{
+    smash_msg_info_t mi;
+    uint             tries;
+
+    len = (len + 3) & ~3;  // Kicksmash stores a multiple of 4 bytes
+    for (tries = 0; tries < 30; tries++) {
+        cia_spin(CIA_USEC(500));
+        if (send_cmd(KS_CMD_MSG_INFO, NULL, 0, &mi, sizeof (mi), NULL) != 0)
+            break;  // Can't tell: just try sending again
+        if (mi.smi_atou_avail >= len)
+            break;
+    }
+}
+
+/*
  * host_send_msg
  * -------------
  * Send a message to the USB Host. If the message is larger than the
@@ -1097,7 +1151,7 @@ try_send_again:
     if (rc == KS_STATUS_BADLEN) {
         /* Not enough space in the KS buffer; try again. */
         if (timeout++ < 500) {
-            cia_spin(CIA_USEC(500));
+            host_send_wait_space(sendlen);
             goto try_send_again;
         }
         pos = 0;
@@ -1126,7 +1180,7 @@ try_send_again:
             if (rc == KS_STATUS_BADLEN) {
                 /* Not enough space in the KS buffer; try again. */
                 if (timeout++ < 500) {
-                    cia_spin(CIA_USEC(500));
+                    host_send_wait_space(sendlen);
                     continue;
                 }
                 printf("send msg buffer timeout at pos=%x of %x: %s\n",

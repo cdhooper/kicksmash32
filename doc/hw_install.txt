@@ -22,6 +22,7 @@ KickSmash has been tested in many different Amiga system types (3000,
     Amiga 4000:   use U141 pin 1.
     Amiga 4000CR: use U141 pin 1.
     Amiga 4000T:  use U141 pin 1.
+    Amiga 4000TX: use U141 pin 1.
     Amiga AA3000: use U693 pin 1.
     AmigaPCI:     use CN210 near ROM socket.
 
