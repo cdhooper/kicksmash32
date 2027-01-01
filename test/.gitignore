@@ -1,3 +1,4 @@
 local_*
 __pycache__/
 netbench/netbench
+netbench/smashnet_stat

@@ -1134,6 +1134,7 @@ device_begin_io(register struct SmashNetDevice *device __asm("a6"),
                 }
                 dbgpkt(device, "Tx", (uint8_t *) hdr, datalen);
                 sm_nwrite(NULL, txbuf, datalen, 1);
+                device->context->stat_tx++;
             } else {
                 datalen = request->ios2_DataLength + sizeof (ethhdr_t);
                 /*
@@ -1158,6 +1159,7 @@ device_begin_io(register struct SmashNetDevice *device __asm("a6"),
                 }
 //              dbgpkt(device, "Tx", (uint8_t *) hdr, datalen);
                 sm_nwrite(NULL, txbuf, datalen, 1);
+                device->context->stat_tx++;
             }
             ReleaseSemaphore(&device->tx_lock);
             break;
@@ -1456,24 +1458,30 @@ SmashNet_ReceiveEthernetFrame(const UBYTE *frame, ULONG length)
     return (delivered);
 }
 
-static void
+/*
+ * smashnet_poll_hardware
+ * ----------------------
+ * Service the Kicksmash network link and take at most one received frame.
+ * Returns TRUE if a frame was received.
+ */
+static BOOL
 smashnet_poll_hardware(struct SmashNetDevice *device)
 {
     if (device == NULL) {
-        return;
+        return (FALSE);
     }
     if (sm_net_active == 0) {
         if (sm_nservice() != 0) {
             queue_debug(device->context, "net up", NULL, (ULONG)-1, 0, 0);
         }
-        return;
+        return (FALSE);
     } else {
         if (sm_nservice() == 0) {
             queue_debug(device->context, "net down", NULL, (ULONG)-1, 0, 0);
         }
     }
     if (sm_net_active == 0)
-        return;
+        return (FALSE);
 
     if (sm_net_open == 0) {
         uint rc = sm_nopen();
@@ -1500,8 +1508,10 @@ smashnet_poll_hardware(struct SmashNetDevice *device)
             }
 #endif
             SmashNet_ReceiveEthernetFrame(datap, readlen);
+            return (TRUE);
         }
     }
+    return (FALSE);
 }
 
 /*
@@ -1582,6 +1592,8 @@ rx_task_entry(void)
     BOOL timer_pending = FALSE;
     BOOL tag_pending = FALSE;
     BOOL readtag_due = FALSE;
+    BOOL poll_now = FALSE;
+    ULONG poll_ms = SMASHNET_POLL_START_MS;
     ULONG signals;
 
     if (context == NULL) {
@@ -1648,15 +1660,25 @@ rx_task_entry(void)
 
     for (;;) {
         if (!timer_pending && rx_should_poll(context)) {
-            timer_request->tr_node.io_Command = TR_ADDREQUEST;
-            timer_request->tr_time.tv_secs = 0;
-            timer_request->tr_time.tv_micro = SMASHNET_POLL_US;
-            SendIO(&timer_request->tr_node);
-            timer_pending = TRUE;
+            if (poll_ms == 0) {
+                poll_now = TRUE;  /* Packets are flowing: no delay */
+            } else {
+                timer_request->tr_node.io_Command = TR_ADDREQUEST;
+                timer_request->tr_time.tv_secs = 0;
+                timer_request->tr_time.tv_micro = poll_ms * 1000;
+                SendIO(&timer_request->tr_node);
+                timer_pending = TRUE;
+            }
         }
 
-        signals = Wait(((timer_pending || tag_pending) ? timer_mask : 0) |
-                       SMASHNET_RX_SIGNAL | SMASHNET_RX_WAKE);
+        if (poll_now) {
+            /* Not waiting: just collect any signals which have arrived */
+            signals = SetSignal(0, timer_mask | SMASHNET_RX_SIGNAL |
+                                   SMASHNET_RX_WAKE);
+        } else {
+            signals = Wait(((timer_pending || tag_pending) ? timer_mask : 0) |
+                           SMASHNET_RX_SIGNAL | SMASHNET_RX_WAKE);
+        }
         if ((signals & SMASHNET_RX_SIGNAL) != 0) {
             break;
         }
@@ -1664,9 +1686,27 @@ rx_task_entry(void)
         if (timer_pending && CheckIO(&timer_request->tr_node)) {
             WaitIO(&timer_request->tr_node);
             timer_pending = FALSE;
+            poll_now = TRUE;
+        }
+        if (poll_now) {
+            poll_now = FALSE;
             if (rx_should_poll(context)) {
-                smashnet_poll_hardware(
-                    (struct SmashNetDevice *)context->device);
+                /*
+                 * Adapt the poll interval to the traffic: halve it when a
+                 * packet was waiting, and double it when none was.
+                 * (Dropping straight to 0 on a packet measured slower.)
+                 */
+                context->stat_polls++;
+                if (smashnet_poll_hardware(
+                        (struct SmashNetDevice *)context->device)) {
+                    context->stat_hits++;
+                    poll_ms /= 2;
+                } else if (poll_ms == 0) {
+                    poll_ms = 1;
+                } else if (poll_ms < SMASHNET_POLL_MAX_MS) {
+                    poll_ms *= 2;
+                }
+                context->stat_poll_ms = poll_ms;
             }
         }
 

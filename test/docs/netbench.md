@@ -46,11 +46,16 @@ Run each build three times; the results repeat within a few percent.
 
 ## What limits smashnet
 
-smashnet polls Kicksmash for a received frame every 20 ms
-(`SMASHNET_POLL_US` in `amiga/smashnet.h`) and takes one frame per poll.
-That is 50 frames per second, which is where 45 transactions per second
-and 55-59 KB/sec receive come from. The speed of a single Kicksmash
-message, and the CPU, make no measurable difference to these numbers.
+smashnet polls Kicksmash for received frames and takes one frame per
+poll, so the poll interval sets the speed. Up to 2026-12-30 the interval
+was fixed at 20 ms: 50 frames per second, which is where 45 transactions
+per second and 55-59 KB/sec receive came from. The speed of a single
+Kicksmash message, and the CPU, made no measurable difference.
+
+The interval now adapts (`SMASHNET_POLL_START_MS` and
+`SMASHNET_POLL_MAX_MS` in `amiga/smashnet.h`): it is halved after a poll
+that found a frame, down to 0 (poll again at once), and doubled after a
+poll that found none, up to 128 ms.
 
 ## Results 2026-12-30
 
@@ -63,3 +68,37 @@ Three runs each, smashnet as the only interface:
 | send KB/sec | 21-23 | 20 | 21 | 20-21 |
 | receive KB/sec | 58-59 | 58-59 | 55-56 | 55-56 |
 | IOPS (64 bytes) | 45 | 45 | 44-45 | 44-45 |
+
+## Results 2026-12-31: adaptive poll interval
+
+Same setup; "fixed" is the "after" column above.
+
+| Test | 68060 50 MHz fixed 20 ms | adaptive | 68040 fixed 20 ms | adaptive |
+|------|--------------------------|----------|-------------------|----------|
+| send KB/sec | 20 | 135 | 20-21 | 108-112 |
+| receive KB/sec | 58-59 | 184-192 | 55-56 | 159-161 |
+| IOPS (64 bytes) | 45 | 43 | 44-45 | 37 |
+
+Ping on an idle link: 66-284 ms (68060) and 22-500 ms (68040) round
+trip, no loss in 10 packets.
+
+Dropping the interval straight to 0 after a poll that found a frame
+(instead of halving it) was slower in every test, so halving was kept:
+
+| Test | 68060 50 MHz | 68040 |
+|------|--------------|-------|
+| send KB/sec | 107-111 | 83-87 |
+| receive KB/sec | 170-176 | 140-145 |
+| IOPS (64 bytes) | 36-38 | 25-26 |
+
+## Post-send poll (2026-12-31)
+
+Polling again a fixed time after each transmit was swept from 1 to 20 ms
+on a 68060, a 68040 and a 68000 (`../tcp_sweep.txt`). It made no
+measurable difference, because with the adaptive interval there is
+rarely a later poll to bring forward, and the code was removed. On the
+68000 (7 MHz) the adaptive poll gives 20 KB/sec send, 31 KB/sec receive
+and 13 IOPS.
+
+`netbench/smashnet_stat` prints the driver's poll counters (polls,
+polls which found a frame, frames sent, current interval).

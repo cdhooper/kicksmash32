@@ -49,7 +49,15 @@
 #define SMASHNET_BPS             10000000UL
 #define SMASHNET_MAX_OPENERS     16
 #define SMASHNET_DEBUG_SLOTS     128
-#define SMASHNET_POLL_US         20000UL
+
+/*
+ * Receive poll interval, in milliseconds. The interval adapts to traffic:
+ * it is halved after each poll which found a packet (1 ms becomes 0, which
+ * polls again at once) and doubled after each poll which found none (0
+ * becomes 1 ms).
+ */
+#define SMASHNET_POLL_START_MS   32
+#define SMASHNET_POLL_MAX_MS     128
 #define SMASHNET_TASK_STACK      16384UL
 
 /* Signals delivered to the receive task */
@@ -134,6 +142,11 @@ struct SmashNetContext {
     volatile UWORD debug_read;
     volatile UWORD debug_write;
     volatile ULONG debug_dropped;
+    /* Poll statistics (shown by test/netbench/smashnet_stat) */
+    volatile ULONG stat_polls;      /* Polls done */
+    volatile ULONG stat_hits;       /* Polls which found a frame */
+    volatile ULONG stat_tx;         /* Frames sent */
+    volatile ULONG stat_poll_ms;    /* Current poll interval */
     struct SmashNetDebugRecord debug[SMASHNET_DEBUG_SLOTS];
 };
 
