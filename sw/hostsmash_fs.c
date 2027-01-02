@@ -2467,6 +2467,13 @@ reply_write_fail:
         }
     }
 
+    /*
+     * km_status is 8 bits. A failure to receive the rest of the data
+     * (such as MSG_STATUS_NO_REPLY) is not a KM_STATUS value, and would
+     * otherwise be truncated (0xfffffff9 became status 249).
+     */
+    if (rc >= KM_STATUS_LAST_ENTRY)
+        rc = KM_STATUS_FAIL;
     hm->hm_hdr.km_status = rc;
     return (send_msg(hm, sizeof (*hm), status));
 }

@@ -28,6 +28,8 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <stddef.h>
 #include <sys/prctl.h>
 #include <sys/uio.h>
 #include <sys/capability.h>
@@ -536,13 +538,72 @@ refresh_tap_mac(void)
 /* Macvtap allocation / teardown                                      */
 /* ------------------------------------------------------------------ */
 
+#define MACVTAP_MAX_UNITS 16  // Maximum helpers running on one host
+
+/*
+ * claim_ifname() marks an interface name as in use by this process, by
+ *                binding a socket in the abstract namespace. The kernel
+ *                releases the claim when this process exits, however it
+ *                exits. This is how a stale interface left over by a
+ *                helper which was killed is told apart from the
+ *                interface of a helper which is still running.
+ *                Returns 0 if the name was claimed.
+ */
+static int
+claim_ifname(const char *name)
+{
+    struct sockaddr_un addr;
+    socklen_t          len;
+    int                fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+    if (fd < 0)
+        return (-1);
+
+    memset(&addr, 0, sizeof (addr));
+    addr.sun_family = AF_UNIX;
+    /* Leading NUL selects the abstract namespace; no file is created */
+    snprintf(addr.sun_path + 1, sizeof (addr.sun_path) - 1,
+             "hostsmash_netif-%s", name);
+    len = offsetof(struct sockaddr_un, sun_path) + 1 +
+          strlen(addr.sun_path + 1);
+
+    if (bind(fd, (struct sockaddr *)&addr, len) < 0) {
+        close(fd);
+        return (-1);
+    }
+    return (0);  // The socket is kept open until this process exits
+}
+
 static int
 allocate_macvtap(const char *lower_dev, char *dev_name_buffer,
                  size_t dev_name_buffer_sz)
 {
-    static int counter = 0;
     char name[IFNAMSIZ];
-    snprintf(name, sizeof (name), "amiga-vtap%d", counter++);
+    int  unit;
+
+    /* Find the first interface name not in use by another running helper */
+    for (unit = 0; unit < MACVTAP_MAX_UNITS; unit++) {
+        snprintf(name, sizeof (name), "amiga-vtap%d", unit);
+        if (claim_ifname(name) == 0)
+            break;
+    }
+    if (unit == MACVTAP_MAX_UNITS) {
+        fprintf(stderr, "Error: all %d macvtap names are in use\n",
+                MACVTAP_MAX_UNITS);
+        return (-1);
+    }
+
+    /* Remove a stale macvtap left over by a previous run which crashed */
+    if (if_nametoindex(name) != 0) {
+        fprintf(stderr, "Removing stale macvtap interface %s\n", name);
+        if (cfg_by_ext_prog) {
+            char cmd[256];
+            snprintf(cmd, sizeof (cmd), "ip link delete %s", name);
+            if (system(cmd) != 0) { /* Reported by the create below */ }
+        } else {
+            nl_delete_link(name);
+        }
+    }
 
     if (cfg_by_ext_prog) {
         char cmd[256];

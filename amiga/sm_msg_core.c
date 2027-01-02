@@ -191,13 +191,30 @@ cia_spin(unsigned int ticks)
 void (*ecia_spin)(unsigned int ticks) = cia_spin;
 
 /*
+ * rom_wait_recover() waits until the ROM data has been consistent for
+ * this long. ROM_RECOVER_MS is used after a failed command.
+ * ROM_RECOVER_BUSY_MS is used when Kicksmash refused a message send
+ * because its buffer was full (KS_STATUS_BADLEN). That is a normal
+ * reply, which happens hundreds of times in a large file put, so the
+ * wait is shorter. On a 68060, 2 ms instead of 5 ms makes smashftp put
+ * 23% faster (289 -> 355 KB/sec); 1 ms is slower than 2 ms, as more
+ * sends are refused.
+ */
+#define ROM_RECOVER_MS       5
+#define ROM_RECOVER_BUSY_MS  2
+#define ROM_RECOVER_COUNT(ms) ((ms) * 20)  // Loop iterations of 50 usec
+
+/*
  * rom_wait_recover
  * ----------------
  * Wait until ROM has recovered (Kicksmash is no longer driving data.
+ *
+ * count is the number of consecutive 50 usec samples for which the ROM
+ * data must be consistent.
  */
 TEXT_TO_RAM
 static void
-rom_wait_recover(uint32_t romval)
+rom_wait_recover(uint32_t romval, uint count)
 {
     const uintptr_t rom_base = SM_ROM_BASE;
     uint     pos;
@@ -208,8 +225,8 @@ rom_wait_recover(uint32_t romval)
     uint     timeout = 0;
     cia_spin(CIA_USEC(30));
 
-    /* Wait until Kickstart ROM data is consistent for 5 ms */
-    for (pos = 0; pos < 100; pos++) {
+    /* Wait until Kickstart ROM data is consistent for the given time */
+    for (pos = 0; pos < count; pos++) {
         cur = *VADDR32(rom_base + 0x15554); // remote addr 0x5555 or 0xaaaa
         if ((last != cur) || (*VADDR32(rom_base) != romval)) {
             if (timeout++ > 200000)
@@ -406,7 +423,7 @@ sm_recv_reply16(uintptr_t rom_base, uint16_t *replybuf, uint replymax,
             if (*replyalen > replymax)
                 *replyalen = replymax;
         }
-        rom_wait_recover(rombase_value);  // Wait until ROM is accessible again
+        rom_wait_recover(rombase_value, ROM_RECOVER_COUNT(ROM_RECOVER_MS));
         return (MSG_STATUS_NO_REPLY);
     }
 
@@ -523,7 +540,7 @@ sm_recv_reply32(uintptr_t rom_base, void *replybuf, uint replymax,
             if (*replyalen > replymax)
                 *replyalen = replymax;
         }
-        rom_wait_recover(rombase_value);  // Wait until ROM is accessible again
+        rom_wait_recover(rombase_value, ROM_RECOVER_COUNT(ROM_RECOVER_MS));
         return (MSG_STATUS_NO_REPLY);
     }
 
@@ -662,8 +679,14 @@ send_cmd_core_impl(uint16_t cmd, void *arg, uint16_t arglen,
     }
 
     /* Cleanup */
-    if ((replystatus & 0xffffff00) != 0) {
-        rom_wait_recover(rombase_value);  // Wait until ROM is accessible again
+    if (((cmd & 0xff) == KS_CMD_MSG_SEND) &&
+        (replystatus == KS_STATUS_BADLEN)) {
+        /* Kicksmash buffer is full: the caller will send again */
+        rom_wait_recover(rombase_value,
+                         ROM_RECOVER_COUNT(ROM_RECOVER_BUSY_MS));
+    } else if ((replystatus & 0xffffff00) != 0) {
+        /* Wait until ROM is accessible again */
+        rom_wait_recover(rombase_value, ROM_RECOVER_COUNT(ROM_RECOVER_MS));
     }
 
     if (((replystatus & 0xffff0000) == 0) && (replystatus != KS_STATUS_CRC)) {

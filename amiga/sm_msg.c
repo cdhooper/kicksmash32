@@ -1591,7 +1591,7 @@ smash_err(uint status)
 
     if (status < ARRAY_SIZE(km_status_s))
         str = km_status_s[status];
-    else if (ks_status_v < ARRAY_SIZE(ks_status_s))
+    else if ((status >= 0x100) && (ks_status_v < ARRAY_SIZE(ks_status_s)))
         str = ks_status_s[ks_status_v];
     else if (msg_status_v < ARRAY_SIZE(msg_status_s))
         str = msg_status_s[msg_status_v];
